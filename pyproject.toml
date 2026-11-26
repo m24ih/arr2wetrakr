@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "arr2wetrakr"
+version = "0.1.0"
+description = "Sync Sonarr and Radarr libraries to WeTrakr"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["httpx", "pydantic-settings"]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+arr2wetrakr = "arr2wetrakr.cli:main"
