@@ -1,4 +1,5 @@
 """Exercise the CLI orchestration without network access."""
+from copy import deepcopy
 from types import SimpleNamespace
 
 from arr2wetrakr import cli
@@ -13,6 +14,8 @@ class Client:
         return iter([])
 
     def get(self, path, params=None):
+        if path.startswith("/media/external/"):
+            return {"id": int(path.rsplit("/", 1)[-1]), "type": params["type"]}
         assert path == "/account/plan-usage"
         return {"features": [{"key": "library_titles", "used": 0, "limit": 100}]}
 
@@ -25,13 +28,13 @@ def test_dry_run_apply_and_partial(monkeypatch):
     item = {"ids": {"tmdb": 1}}
     plan = SimpleNamespace(library={"movies": [item], "shows": []}, tracking={"movies": [], "shows": []}, counts={"library_movies": 1}, notes=[])
     monkeypatch.setattr(cli, "read_inventory", lambda settings: object())
-    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: plan)
+    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: deepcopy(plan))
     settings = SimpleNamespace(digital_source=None)
     client = Client()
     assert cli._sync(client, settings)["requests"] == 0
     assert client.posts == []
     assert cli._sync(client, settings, apply=True)["requests"] == 1
-    assert client.posts == [("/sync/library", {"movies": [item]})]
+    assert client.posts == [("/sync/library", {"movies": [{**item, "id": 1}]})]
     client = Client(failure=True)
     assert cli._sync(client, settings, apply=True)["partial_failure"] is True
 
@@ -82,16 +85,16 @@ def test_real_planner_end_to_end_and_repeat(monkeypatch):
         def post(self, path, payload):
             self.posts.append((path, payload))
             if path == "/sync/library":
-                self.movies.extend({"ids": item["ids"]} for item in payload.get("movies", []))
+                self.movies.extend({"ids": item["ids"], "id": item["id"]} for item in payload.get("movies", []))
                 for show in payload.get("shows", []):
-                    self.shows.append({"ids": show["ids"]})
+                    self.shows.append({"ids": show["ids"], "id": show["id"]})
                     for season in show["seasons"]:
                         for episode in season["episodes"]:
-                            self.episodes.append({"show": {"ids": show["ids"]}, "season_number": season["number"], "number": episode["number"]})
+                            self.episodes.append({"show": {"ids": show["ids"], "id": show["id"]}, "season_number": season["number"], "number": episode["number"]})
             else:
                 assert payload["allow_rewatch"] is False
                 for kind, row_type in (("movies", "movie"), ("shows", "show")):
-                    self.tracking[kind].extend({"ids": row["ids"], "type": row_type} for row in payload.get(kind, []))
+                    self.tracking[kind].extend({"id": row["id"], "type": row_type} for row in payload.get(kind, []))
             return {"added": {}}
 
     client = StatefulClient()
@@ -125,9 +128,9 @@ def test_tracking_unknown_identity_fails_closed(monkeypatch):
 def test_pilot_covers_four_groups_and_separates_copy_chunks(monkeypatch):
     movie = {"ids": {"tmdb": 1}}
     show = {"ids": {"tvdb": 2}, "copy_key": "key", "seasons": [{"number": 1, "episodes": [{"number": n} for n in range(1, 202)]}]}
-    plan = SimpleNamespace(library={"movies": [movie, {"ids": {"tmdb": 3}}], "shows": [show]}, tracking={"movies": [movie], "shows": [{"ids": {"tvdb": 2}}]}, counts={}, notes=[])
+    plan = SimpleNamespace(library={"movies": [movie, {"ids": {"tmdb": 3}}], "shows": [show]}, tracking={"movies": [{**movie, "status": "planning"}], "shows": [{"ids": {"tvdb": 2}, "status": "planning"}]}, counts={}, notes=[])
     monkeypatch.setattr(cli, "read_inventory", lambda settings: object())
-    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: plan)
+    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: deepcopy(plan))
     settings = SimpleNamespace(digital_source=None)
     client = Client()
     cli._sync(client, settings, apply=True, limit=4)
@@ -147,10 +150,77 @@ def test_pilot_covers_four_groups_and_separates_copy_chunks(monkeypatch):
 def test_noop_does_not_require_quota(monkeypatch):
     plan = SimpleNamespace(library={"movies": [], "shows": []}, tracking={"movies": [], "shows": []}, counts={}, notes=[])
     monkeypatch.setattr(cli, "read_inventory", lambda settings: object())
-    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: plan)
+    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: deepcopy(plan))
 
     class NoQuotaClient(Client):
         def get(self, path, params=None):
             raise AssertionError("no-op must not request quota")
 
     assert cli._sync(NoQuotaClient(), SimpleNamespace(digital_source=None), apply=True)["requests"] == 0
+
+
+def test_canonical_protection_and_unresolved_candidates():
+    class Resolver(Client):
+        def get(self, path, params=None):
+            source, value = path.split("/")[-2:]
+            if value == "404":
+                raise cli.WeTrakrError("missing", 404)
+            if value == "bad":
+                return {"id": 1, "type": "wrong"}
+            return {"id": 7 if source == "tmdb" else 8, "type": params["type"]}
+
+    plan = SimpleNamespace(
+        tracking={"movies": [
+            {"ids": {"tmdb": 1}, "status": "planning"},
+            {"ids": {"tmdb": 404}, "status": "planning"},
+            {"ids": {"tmdb": 2, "tvdb": 2}, "status": "planning"},
+            {"ids": {"tmdb": "bad"}, "status": "planning"},
+        ], "shows": []},
+        library={"movies": [{"ids": {"tmdb": 1}}], "shows": []}, counts={},
+    )
+    skipped = cli._canonical_filter(Resolver(), plan, {"movies": [{"id": 7}], "shows": []}, [{"id": 7}], [], [])
+    assert skipped == {"tracking": 4, "library_movies": 1, "library_episodes": 0}
+    assert not plan.tracking["movies"] and not plan.library["movies"]
+
+
+def test_library_episode_canonical_alias_and_copy_key():
+    class Resolver(Client):
+        def get(self, path, params=None):
+            if path.endswith("/404"):
+                raise cli.WeTrakrError("missing", 404)
+            return {"id": 44, "type": params["type"]}
+
+    def show(key, ids):
+        return {"ids": ids, "copy_key": key, "seasons": [{"number": 1, "episodes": [{"number": 1}, {"number": 2}]}]}
+
+    plan = SimpleNamespace(
+        library={"movies": [], "shows": [show("new", {"tmdb": 3, "tvdb": 404}), show("reserved", {"tmdb": 3})]},
+        tracking={"movies": [], "shows": []}, counts={},
+    )
+    owned = [{"show": {"id": 44, "ids": {"tvdb": 999}}, "season_number": 1, "number": 1}]
+    all_rows = owned + [{"show": {"id": 44}, "season_number": 1, "number": 3, "library": {"copy_key": "reserved", "ownership": "wanted"}}]
+    result = cli._canonical_filter(Resolver(), plan, {"movies": [], "shows": []}, [], owned, all_rows)
+    assert plan.library["shows"][0]["id"] == 44
+    assert plan.library["shows"][0]["seasons"] == [{"number": 1, "episodes": [{"number": 2}]}]
+    assert plan.counts["library_episodes"] == 1
+    assert result["library_episodes"] == 3
+
+
+def test_quota_matches_canonical_alias():
+    plan = SimpleNamespace(library={"movies": [], "shows": [{"id": 44, "ids": {"tmdb": 5}}]})
+    assert cli._new_titles(plan, {"movies": [], "shows": [{"id": 44, "ids": {"tvdb": 7}}]}) == 0
+
+
+def test_incremental_owned_managed_copy_preserves_fields():
+    class Resolver(Client):
+        def get(self, path, params=None):
+            return {"id": 44, "type": params["type"]}
+
+    key = "arr2wetrakr:show:tvdb:7:abc"
+    plan = SimpleNamespace(
+        library={"movies": [], "shows": [{"ids": {"tvdb": 7}, "copy_key": key, "new_copy": True, "metadata": {"media_type": "digital"}, "ownership": "owned", "collected_at": "unknown", "digital_source": "plex", "seasons": [{"number": 1, "episodes": [{"number": 1}, {"number": 2}]}]}]},
+        tracking={"movies": [], "shows": []}, counts={},
+    )
+    owned = [{"show": {"id": 44}, "season_number": 1, "number": 1, "library": {"copy_key": key, "ownership": "owned"}}]
+    cli._canonical_filter(Resolver(), plan, {"movies": [], "shows": []}, [], owned, owned)
+    assert plan.library["shows"] == [{"id": 44, "copy_key": key, "seasons": [{"number": 1, "episodes": [{"number": 2}]}]}]

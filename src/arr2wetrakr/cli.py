@@ -39,20 +39,25 @@ def _new_titles(plan, existing):
     if not any(plan.library.values()):
         return 0
     known = {kind: [_ids(row) for row in existing[kind]] for kind in ("movies", "shows")}
-    if any(not ids for rows in known.values() for ids in rows):
+    if any(not _ids(row) and not (type(row.get("id")) is int and row["id"] > 0) for rows in existing.values() for row in rows):
         raise WeTrakrError("Cannot safely determine library quota")
+    known_canonical = {kind: {r.get("id") for r in existing[kind] if type(r.get("id")) is int and r["id"] > 0} for kind in ("movies", "shows")}
     count = 0
     for kind in ("movies", "shows"):
         for row in plan.library[kind]:
             ids = _ids(row)
             if not ids:
                 raise WeTrakrError("Cannot safely determine library quota")
+            if type(row.get("id")) is int and row["id"] in known_canonical[kind]:
+                continue
             matches = [old for old in known[kind] if any(old.get(k) == v for k, v in ids.items() if k in old)]
             if any(any(old[k] != ids[k] for k in old.keys() & ids.keys()) for old in matches):
                 raise WeTrakrError("Cannot safely determine library quota")
             if not matches:
                 count += 1
                 known[kind].append(ids)
+                if type(row.get("id")) is int:
+                    known_canonical[kind].add(row["id"])
     return count
 
 
@@ -104,11 +109,130 @@ def _items(mapping):
                 yield kind, {**row, "seasons": seasons}
 
 
+def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_episodes):
+    """Resolve write candidates and protect canonical target identities."""
+    cache = {}
+
+    def resolve(row, kind):
+        resolved = set()
+        failed = False
+        for source, external_id in _ids(row).items():
+            key = (kind, source, external_id)
+            if key not in cache:
+                valid = (source in ("tmdb", "tvdb") and external_id.isdigit() and int(external_id) > 0) or (source == "imdb" and external_id.startswith("tt") and external_id[2:].isdigit())
+                if not valid:
+                    cache[key] = None
+                else:
+                    try:
+                        result = client.get(f"/media/external/{source}/{external_id}", {"type": kind[:-1]})
+                    except WeTrakrError as exc:
+                        if exc.status == 404:
+                            cache[key] = "missing"
+                            continue
+                        if exc.status in (400, 409):
+                            result = None
+                        else:
+                            raise
+                    cache[key] = result.get("id") if isinstance(result, dict) and result.get("type") == kind[:-1] and type(result.get("id")) is int and result["id"] > 0 else None
+            if cache[key] is None:
+                failed = True
+            elif cache[key] != "missing":
+                resolved.add(cache[key])
+        return next(iter(resolved)) if not failed and len(resolved) == 1 else None
+
+    skipped = {"tracking": 0, "library_movies": 0, "library_episodes": 0}
+    for kind in ("movies", "shows"):
+        protected = {row["id"] for row in tracking[kind]}
+        selected = []
+        for row in plan.tracking[kind]:
+            canonical = resolve(row, kind)
+            if canonical is None or canonical in protected:
+                skipped["tracking"] += 1
+                continue
+            protected.add(canonical)
+            selected.append({"id": canonical, "status": row["status"]})
+        plan.tracking[kind] = selected
+        plan.counts["tracking_" + kind] = len(selected)
+
+    protected = set()
+    for row in owned_movies:
+        media = row.get("movie", row)
+        if not isinstance(media, dict) or type(media.get("id")) is not int or media["id"] <= 0:
+            raise WeTrakrError("Library response lacks valid movie identity")
+        protected.add(media["id"])
+    selected = []
+    for row in plan.library["movies"]:
+        canonical = resolve(row, "movies")
+        if canonical is None or canonical in protected:
+            skipped["library_movies"] += 1
+            continue
+        protected.add(canonical)
+        selected.append({**row, "id": canonical})
+    plan.library["movies"] = selected
+    plan.counts["library_movies"] = len(selected)
+
+    # A canonical parent and exact episode numbers are required for safe deduplication.
+    owned = set()
+    copy_keys = {}
+    if plan.library["shows"]:
+        for row in all_episodes:
+            episode = row.get("episode", row)
+            show = row.get("show") or (episode.get("show") if isinstance(episode, dict) else None)
+            if not isinstance(episode, dict) or not isinstance(show, dict) or type(show.get("id")) is not int or show["id"] <= 0:
+                raise WeTrakrError("Library episode response lacks valid show identity")
+            library = row.get("library") or episode.get("library") or {}
+            if not isinstance(library, dict):
+                raise WeTrakrError("Invalid Library episode response")
+            if library.get("copy_key"):
+                copy_keys.setdefault(library["copy_key"], []).append((show["id"], library.get("ownership")))
+        for row in owned_episodes:
+            episode = row.get("episode", row)
+            show = row.get("show") or (episode.get("show") if isinstance(episode, dict) else None)
+            if not isinstance(episode, dict) or not isinstance(show, dict) or type(show.get("id")) is not int or show["id"] <= 0 or type(episode.get("season_number")) is not int or type(episode.get("number")) is not int:
+                raise WeTrakrError("Library episode response lacks valid episode identity")
+            owned.add((show["id"], episode["season_number"], episode["number"]))
+    selected_shows = []
+    for row in plan.library["shows"]:
+        canonical = resolve(row, "shows")
+        count = sum(len(season["episodes"]) for season in row["seasons"])
+        existing_key = copy_keys.get(row.get("copy_key"), [])
+        managed_owned = (
+            bool(existing_key)
+            and str(row.get("copy_key", "")).startswith("arr2wetrakr:")
+            and all(parent == canonical and ownership == "owned" for parent, ownership in existing_key)
+        )
+        if canonical is None or (existing_key and not managed_owned):
+            skipped["library_episodes"] += count
+            continue
+        seasons = []
+        for season in row["seasons"]:
+            remaining = []
+            for episode in season["episodes"]:
+                identity = (canonical, season["number"], episode["number"])
+                if identity in owned:
+                    skipped["library_episodes"] += 1
+                else:
+                    remaining.append(episode)
+                    owned.add(identity)
+            if remaining:
+                seasons.append({**season, "episodes": remaining})
+        if seasons:
+            if managed_owned:
+                selected_shows.append({"id": canonical, "copy_key": row["copy_key"], "seasons": seasons})
+            else:
+                selected_shows.append({**row, "id": canonical, "seasons": seasons})
+    plan.library["shows"] = selected_shows
+    plan.counts["library_show_copies"] = len(selected_shows)
+    plan.counts["library_episodes"] = sum(len(season["episodes"]) for row in selected_shows for season in row["seasons"])
+    return skipped
+
+
 def _sync(client, settings, apply=False, limit=None):
     inventory = read_inventory(settings)
     existing = {kind: list(client.pages("/sync/library/" + kind, {"ownership": "all", "extended": "metadata", "limit": 100})) for kind in ("movies", "shows")}
     owned_movies = list(client.pages("/sync/library/movies", {"ownership": "owned", "extended": "metadata", "limit": 100}))
     episodes = list(client.pages("/sync/library/episodes", {"ownership": "owned", "limit": 100}))
+    all_episodes = list(client.pages("/sync/library/episodes", {"ownership": "all", "limit": 100}))
     tracking = {kind: [] for kind in ("movies", "shows")}
     statuses = {
         "movies": ("planning", "watched", "dropped", "playing"),
@@ -117,11 +241,13 @@ def _sync(client, settings, apply=False, limit=None):
     for kind, values in statuses.items():
         for status in values:
             for row in client.pages(f"/sync/tracking/{status}/{kind}", {"compact": "true", "limit": 1000}):
-                if row.get("type") != kind[:-1] or not _ids(row):
+                media = row.get(kind[:-1], row)
+                if not isinstance(media, dict) or media.get("type", row.get("type")) != kind[:-1] or type(media.get("id")) is not int or media["id"] <= 0:
                     raise WeTrakrError("Tracking response lacks valid title identity")
-                tracking[kind].append(row)
-    plan = plan_sync(inventory, owned_movies, episodes, tracking["movies"], tracking["shows"], digital_source=settings.digital_source)
-    summary = {"mode": "apply" if apply else "dry-run", "planned": plan.counts, "notes": len(plan.notes), "requests": 0, "partial_failure": False}
+                tracking[kind].append(media)
+    plan = plan_sync(inventory, owned_movies, episodes, tracking["movies"], tracking["shows"], digital_source=settings.digital_source, library_all_movies=existing["movies"], library_all_episodes=all_episodes)
+    skipped = _canonical_filter(client, plan, tracking, owned_movies, episodes, all_episodes)
+    summary = {"mode": "apply" if apply else "dry-run", "planned": plan.counts, "notes": len(plan.notes), "requests": 0, "partial_failure": False, "skipped": skipped}
     new_titles = _new_titles(plan, existing)
     usage = client.get("/account/plan-usage") if any(plan.library.values()) or any(plan.tracking.values()) else {}
     features = usage.get("features", []) if isinstance(usage, dict) else []
@@ -217,7 +343,7 @@ def main() -> int:
         if args.json:
             print(json.dumps(result, sort_keys=True))
         else:
-            print(f"{result['mode']}: {json.dumps(result['planned'], sort_keys=True)}; requests={result['requests']}; partial_failure={result['partial_failure']}; notes={result['notes']}; quota={json.dumps(result['quota'], sort_keys=True)}")
+            print(f"{result['mode']}: {json.dumps(result['planned'], sort_keys=True)}; requests={result['requests']}; partial_failure={result['partial_failure']}; notes={result['notes']}; quota={json.dumps(result['quota'], sort_keys=True)}; skipped={json.dumps(result['skipped'], sort_keys=True)}")
         return int(result["partial_failure"])
     except ValidationError:
         parser.exit(1, "Invalid configuration. Check required settings.\n")
