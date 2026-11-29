@@ -265,3 +265,42 @@ def test_incremental_owned_managed_copy_preserves_fields():
     owned = [{"show": {"id": 44}, "season_number": 1, "number": 1, "library": {"copy_key": key, "ownership": "owned"}}]
     cli._canonical_filter(Resolver(), plan, {"movies": [], "shows": []}, [], owned, owned)
     assert plan.library["shows"] == [{"id": 44, "copy_key": key, "seasons": [{"number": 1, "episodes": [{"number": 2}]}]}]
+
+
+def test_sync_catalog_cache_reuses_and_refreshes(monkeypatch, tmp_path):
+    plan = SimpleNamespace(
+        library={"movies": [{"ids": {"tmdb": 10}}, {"ids": {"tmdb": 404}}], "shows": []},
+        tracking={"movies": [], "shows": []},
+        counts={"library_movies": 2},
+        notes=[],
+    )
+    monkeypatch.setattr(cli, "read_inventory", lambda settings: object())
+    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: deepcopy(plan))
+
+    external_calls = []
+
+    class CachingClient(Client):
+        def get(self, path, params=None):
+            if path.startswith("/media/external/"):
+                external_calls.append(path)
+                if path.endswith("/404"):
+                    raise cli.WeTrakrError("missing", 404)
+                return {"id": 101, "type": "movie"}
+            return super().get(path, params)
+
+    settings = SimpleNamespace(digital_source=None, token_path=tmp_path / "tokens.json")
+    first = cli._sync(CachingClient(), settings)
+    assert first["cache"]["misses"] == 2
+    assert first["cache"]["hits"] == 0
+    assert len(external_calls) == 2
+
+    external_calls.clear()
+    second = cli._sync(CachingClient(), settings)
+    assert second["cache"]["hits"] == 2
+    assert second["cache"]["misses"] == 0
+    assert external_calls == []
+
+    refreshed = cli._sync(CachingClient(), settings, refresh_cache=True)
+    assert refreshed["cache"]["misses"] == 2
+    assert refreshed["cache"]["hits"] == 0
+    assert len(external_calls) == 2

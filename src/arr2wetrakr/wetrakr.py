@@ -33,7 +33,8 @@ class WeTrakr:
             },
         )
         self.token = None
-        self._last_request = 0.0
+        self._last_get = 0.0
+        self._last_write = 0.0
         try:
             if self.token_path.exists():
                 self.token = json.loads(self.token_path.read_text(encoding="utf-8"))
@@ -100,11 +101,18 @@ class WeTrakr:
             if self.token.get("expires_at", 0) <= time.time() + 60:
                 self._refresh()
             headers["Authorization"] = "Bearer " + self.token["access_token"]
-        # Stay below the free-tier write limit, including OAuth requests.
-        delay = 1.05 - (time.monotonic() - self._last_request)
+        # Stay below the free-tier GET (200/min) and write/OAuth (60/min) limits.
+        is_get = method.upper() == "GET"
+        interval = 0.35 if is_get else 1.05
+        last = self._last_get if is_get else self._last_write
+        delay = interval - (time.monotonic() - last)
         if delay > 0:
             time.sleep(delay)
-        self._last_request = time.monotonic()
+        now = time.monotonic()
+        if is_get:
+            self._last_get = now
+        else:
+            self._last_write = now
         try:
             return self.client.request(method, path, params=params, json=payload, headers=headers)
         except httpx.HTTPError:

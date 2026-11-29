@@ -12,6 +12,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from arr2wetrakr.arr import InventoryError, read_inventory
+from arr2wetrakr.cache import CatalogCache
 from arr2wetrakr.config import Settings
 from arr2wetrakr.journal import Recorder, undo
 from arr2wetrakr.planner import plan_sync
@@ -110,7 +111,7 @@ def _items(mapping):
                 yield kind, {**row, "seasons": seasons}
 
 
-def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_episodes):
+def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_episodes, catalog_cache=None, cache_stats=None):
     """Resolve write candidates and protect canonical target identities."""
     cache = {}
 
@@ -122,19 +123,28 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
             if key not in cache:
                 valid = (source in ("tmdb", "tvdb") and external_id.isdigit() and int(external_id) > 0) or (source == "imdb" and external_id.startswith("tt") and external_id[2:].isdigit())
                 if not valid:
-                    cache[key] = None
+                    value = None
+                elif catalog_cache is not None and (cached := catalog_cache.get(kind, source, external_id))[0]:
+                    value = cached[1]
+                    if cache_stats is not None:
+                        cache_stats["hits"] = cache_stats.get("hits", 0) + 1
                 else:
+                    if catalog_cache is not None and cache_stats is not None:
+                        cache_stats["misses"] = cache_stats.get("misses", 0) + 1
                     try:
                         result = client.get(f"/media/external/{source}/{external_id}", {"type": kind[:-1]})
                     except WeTrakrError as exc:
                         if exc.status == 404:
-                            cache[key] = "missing"
-                            continue
-                        if exc.status in (400, 409):
-                            result = None
+                            value = "missing"
+                        elif exc.status in (400, 409):
+                            value = None
                         else:
                             raise
-                    cache[key] = result.get("id") if isinstance(result, dict) and result.get("type") == kind[:-1] and type(result.get("id")) is int and result["id"] > 0 else None
+                    else:
+                        value = result.get("id") if isinstance(result, dict) and result.get("type") == kind[:-1] and type(result.get("id")) is int and result["id"] > 0 else None
+                    if catalog_cache is not None:
+                        catalog_cache.set(kind, source, external_id, value)
+                cache[key] = value
             if cache[key] is None:
                 failed = True
             elif cache[key] != "missing":
@@ -228,7 +238,7 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
     return skipped
 
 
-def _sync(client, settings, apply=False, limit=None, recorder=None):
+def _sync(client, settings, apply=False, limit=None, recorder=None, refresh_cache=False):
     inventory = read_inventory(settings)
     existing = {kind: list(client.pages("/sync/library/" + kind, {"ownership": "all", "extended": "metadata", "limit": 100})) for kind in ("movies", "shows")}
     owned_movies = list(client.pages("/sync/library/movies", {"ownership": "owned", "extended": "metadata", "limit": 100}))
@@ -247,8 +257,15 @@ def _sync(client, settings, apply=False, limit=None, recorder=None):
                     raise WeTrakrError("Tracking response lacks valid title identity")
                 tracking[kind].append(media)
     plan = plan_sync(inventory, owned_movies, episodes, tracking["movies"], tracking["shows"], digital_source=settings.digital_source, library_all_movies=existing["movies"], library_all_episodes=all_episodes)
-    skipped = _canonical_filter(client, plan, tracking, owned_movies, episodes, all_episodes)
-    summary = {"mode": "apply" if apply else "dry-run", "planned": plan.counts, "notes": len(plan.notes), "requests": 0, "partial_failure": False, "skipped": skipped}
+    token_path = getattr(settings, "token_path", None)
+    catalog_cache = CatalogCache(token_path, refresh=refresh_cache) if token_path else None
+    cache_stats = {"hits": 0, "misses": 0}
+    try:
+        skipped = _canonical_filter(client, plan, tracking, owned_movies, episodes, all_episodes, catalog_cache=catalog_cache, cache_stats=cache_stats)
+    finally:
+        if catalog_cache is not None:
+            catalog_cache.save()
+    summary = {"mode": "apply" if apply else "dry-run", "planned": plan.counts, "notes": len(plan.notes), "requests": 0, "partial_failure": False, "skipped": skipped, "cache": cache_stats}
     new_titles = _new_titles(plan, existing)
     usage = client.get("/account/plan-usage") if any(plan.library.values()) or any(plan.tracking.values()) else {}
     features = usage.get("features", []) if isinstance(usage, dict) else []
@@ -341,6 +358,7 @@ def main() -> int:
     sync.add_argument("--apply", action="store_true", help="Write the planned changes.")
     sync.add_argument("--limit", type=int, help="Maximum number of write requests for a pilot run.")
     sync.add_argument("--json", action="store_true", help="Print a machine-readable summary.")
+    sync.add_argument("--refresh-cache", action="store_true", help="Ignore cached catalog ID mappings and refresh them.")
     undo_parser = subparsers.add_parser("undo", help="Preview or undo a recorded sync run.")
     undo_parser.add_argument("run_id")
     undo_parser.add_argument("--apply", action="store_true")
@@ -362,11 +380,11 @@ def main() -> int:
                 print(json.dumps(result, sort_keys=True))
                 return 0
             recorder = Recorder(client, settings.token_path) if args.apply else None
-            result = _sync(client, settings, args.apply, args.limit, recorder)
+            result = _sync(client, settings, args.apply, args.limit, recorder, refresh_cache=args.refresh_cache)
         if args.json:
             print(json.dumps(result, sort_keys=True))
         else:
-            print(f"{result['mode']}: {json.dumps(result['planned'], sort_keys=True)}; requests={result['requests']}; partial_failure={result['partial_failure']}; notes={result['notes']}; quota={json.dumps(result['quota'], sort_keys=True)}; skipped={json.dumps(result['skipped'], sort_keys=True)}; journal_incomplete={result.get('journal_incomplete', False)}")
+            print(f"{result['mode']}: {json.dumps(result['planned'], sort_keys=True)}; requests={result['requests']}; partial_failure={result['partial_failure']}; notes={result['notes']}; quota={json.dumps(result['quota'], sort_keys=True)}; skipped={json.dumps(result['skipped'], sort_keys=True)}; cache={json.dumps(result['cache'], sort_keys=True)}; journal_incomplete={result.get('journal_incomplete', False)}")
         return int(result["partial_failure"])
     except ValidationError:
         parser.exit(1, "Invalid configuration. Check required settings.\n")
