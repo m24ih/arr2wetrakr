@@ -8,10 +8,12 @@ services:
       - .env
     environment:
       - TOKEN_PATH=/data/tokens.json
+    ports:
+      - "8787:8787"
     volumes:
       - ./data:/data
 
 # First-time setup:
 #   1. cp .env.example .env  (fill in Radarr/Sonarr URLs & API keys)
-#   2. docker compose run --rm arr2wetrakr login
-#   3. docker compose up -d
+#   2. docker compose up -d
+#   3. Open http://localhost:8787 -> Connect & Setup -> Start Device Login

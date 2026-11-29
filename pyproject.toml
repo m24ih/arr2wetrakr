@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Sync Sonarr and Radarr libraries to WeTrakr"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["httpx", "pydantic-settings"]
+dependencies = ["httpx", "pydantic-settings", "fastapi", "uvicorn"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]

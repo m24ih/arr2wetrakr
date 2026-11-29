@@ -149,6 +149,19 @@ def _key(kind, ids, metadata=None):
     return f"arr2wetrakr:{kind}:{identity}{suffix}"
 
 
+def _poster_url(row):
+    images = row.get("images")
+    if not isinstance(images, list):
+        return None
+    for img in images:
+        if not isinstance(img, dict) or img.get("coverType") != "poster":
+            continue
+        url = img.get("remoteUrl")
+        if isinstance(url, str) and url.startswith(("https://", "http://")):
+            return url
+    return None
+
+
 def _copy(ids, key, metadata, digital_source):
     row = {
         "ids": ids,
@@ -182,7 +195,7 @@ def plan_sync(
     ]
     details = {"planned": [], "skipped": [], "skip_reasons": {}}
 
-    def add_skip(reason, *, kind, title=None, year=None, ids=None, count=1, season=None, episode=None):
+    def add_skip(reason, *, kind, title=None, year=None, ids=None, count=1, season=None, episode=None, poster_url=None):
         details["skip_reasons"][reason] = details["skip_reasons"].get(reason, 0) + count
         entry = {"reason": reason, "kind": kind}
         if title:
@@ -197,9 +210,11 @@ def plan_sync(
             entry["episode"] = episode
         if count > 1:
             entry["count"] = count
+        if poster_url:
+            entry["poster_url"] = poster_url
         details["skipped"].append(entry)
 
-    def add_planned(target, kind, *, title=None, year=None, ids=None, copy_key=None, episodes=None):
+    def add_planned(target, kind, *, title=None, year=None, ids=None, copy_key=None, episodes=None, poster_url=None):
         entry = {"target": target, "kind": kind}
         if title:
             entry["title"] = title
@@ -211,6 +226,8 @@ def plan_sync(
             entry["copy_key"] = copy_key
         if episodes is not None:
             entry["episodes"] = episodes
+        if poster_url:
+            entry["poster_url"] = poster_url
         details["planned"].append(entry)
 
     def copy_keys(rows):
@@ -244,9 +261,10 @@ def plan_sync(
         ids = _ids(movie)
         title = movie.get("title")
         year = movie.get("year")
+        poster = _poster_url(movie)
         if not ids or safe(ids, [m for m in inventory.movies if m is not movie]) != []:
             notes.append("Movie has missing or ambiguous external IDs; skipped.")
-            add_skip("missing_or_ambiguous_id", kind="movie", title=title, year=year, ids=ids)
+            add_skip("missing_or_ambiguous_id", kind="movie", title=title, year=year, ids=ids, poster_url=poster)
             continue
         existing = safe(ids, library_movies)
         tracked = safe(ids, tracking_movies)
@@ -258,16 +276,16 @@ def plan_sync(
                 notes.append(
                     "Existing movie copy key retained; ownership changes require review."
                 )
-                add_skip("copy_key_conflict", kind="movie", title=title, year=year, ids=ids)
+                add_skip("copy_key_conflict", kind="movie", title=title, year=year, ids=ids, poster_url=poster)
             else:
                 library["movies"].append(_copy(ids, key, metadata, digital_source))
-                add_planned("library", "movie", title=title, year=year, ids=ids, copy_key=key)
+                add_planned("library", "movie", title=title, year=year, ids=ids, copy_key=key, poster_url=poster)
         elif file and existing:
             # Never mutate any existing copy without knowing its full collector state.
             notes.append(
                 "Existing owned movie retained; metadata updates require review."
             )
-            add_skip("already_owned", kind="movie", title=title, year=year, ids=ids)
+            add_skip("already_owned", kind="movie", title=title, year=year, ids=ids, poster_url=poster)
         if (
             not file
             and not movie.get("hasFile")
@@ -275,15 +293,16 @@ def plan_sync(
             and tracked == []
         ):
             tracking["movies"].append({"ids": ids, "status": "planning"})
-            add_planned("tracking", "movie", title=title, year=year, ids=ids)
+            add_planned("tracking", "movie", title=title, year=year, ids=ids, poster_url=poster)
 
     for show in inventory.series:
         ids = _ids(show)
         title = show.get("title")
         year = show.get("year")
+        poster = _poster_url(show)
         if not ids or safe(ids, [s for s in inventory.series if s is not show]) != []:
             notes.append("Show has missing or ambiguous external IDs; skipped.")
-            add_skip("missing_or_ambiguous_id", kind="show", title=title, year=year, ids=ids)
+            add_skip("missing_or_ambiguous_id", kind="show", title=title, year=year, ids=ids, poster_url=poster)
             continue
         episodes = [
             e for e in inventory.episodes if e.get("seriesId") == show.get("id")
@@ -300,7 +319,7 @@ def plan_sync(
             for r in library_episodes
         ):
             notes.append("Ambiguous show IDs in library; show skipped.")
-            add_skip("ambiguous_library_id", kind="show", title=title, year=year, ids=ids)
+            add_skip("ambiguous_library_id", kind="show", title=title, year=year, ids=ids, poster_url=poster)
             continue
         tracked = safe(ids, tracking_shows)
         if (
@@ -314,7 +333,7 @@ def plan_sync(
             )
         ):
             tracking["shows"].append({"ids": ids, "status": "planning"})
-            add_planned("tracking", "show", title=title, year=year, ids=ids)
+            add_planned("tracking", "show", title=title, year=year, ids=ids, poster_url=poster)
         groups = {}
         for episode in episodes:
             file = episode_files.get(episode.get("episodeFileId"))
@@ -354,6 +373,7 @@ def plan_sync(
                     ids=ids,
                     season=season,
                     episode=number,
+                    poster_url=poster,
                 )
                 continue
             metadata = _metadata(file)
@@ -373,6 +393,7 @@ def plan_sync(
                     year=year,
                     ids=ids,
                     count=len(numbers),
+                    poster_url=poster,
                 )
                 continue
             if key in episode_keys:
@@ -398,6 +419,7 @@ def plan_sync(
                 ids=ids,
                 copy_key=key,
                 episodes=len(numbers),
+                poster_url=poster,
             )
     counts = {
         "library_movies": len(library["movies"]),

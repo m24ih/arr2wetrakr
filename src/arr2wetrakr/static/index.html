@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>arr2wetrakr — Sync Overview</title>
+  <style>
+    :root {
+      --bg: #121214;
+      --surface: #1f1f23;
+      --surface-2: #27272c;
+      --border: #2d2d32;
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --emerald: #22c55e;
+      --emerald-dim: rgba(34, 197, 94, 0.14);
+      --amber: #f59e0b;
+      --amber-dim: rgba(245, 158, 11, 0.14);
+      --red: #ef4444;
+      --red-dim: rgba(239, 68, 68, 0.14);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      min-height: 100vh;
+    }
+    .sidebar {
+      width: 240px;
+      background: #161619;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 20px 14px;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      padding: 6px 10px 20px;
+      letter-spacing: -0.01em;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--emerald);
+      box-shadow: 0 0 10px var(--emerald);
+    }
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+    .nav button {
+      all: unset;
+      cursor: pointer;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 14px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav button:hover { background: var(--surface); color: var(--text); }
+    .nav button.active {
+      background: var(--surface-2);
+      color: var(--text);
+      font-weight: 600;
+      border: 1px solid var(--border);
+    }
+    .sidebar-foot {
+      font-size: 11px;
+      color: var(--muted);
+      padding: 12px 10px 0;
+      border-top: 1px solid var(--border);
+    }
+    .main {
+      flex: 1;
+      padding: 24px 32px;
+      max-width: 1320px;
+      width: 100%;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .topbar h1 { margin: 0; font-size: 22px; font-weight: 700; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.ok { background: var(--emerald-dim); color: var(--emerald); border-color: rgba(34,197,94,0.3); }
+    .pill.warn { background: var(--amber-dim); color: var(--amber); border-color: rgba(245,158,11,0.3); }
+    .pill.err { background: var(--red-dim); color: var(--red); border-color: rgba(239,68,68,0.3); }
+    .btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+    }
+    .btn:hover:not(:disabled) { border-color: #4b4b53; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: var(--emerald); color: #052e16; border-color: var(--emerald); }
+    .btn-danger { background: var(--red-dim); color: var(--red); border-color: rgba(239,68,68,0.4); }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .card-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin: 0 0 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .profile-row { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+    .avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 999px;
+      object-fit: cover;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      color: var(--amber);
+      flex-shrink: 0;
+    }
+    .progress-track {
+      height: 8px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 8px 0 6px;
+    }
+    .progress-fill { height: 100%; background: var(--emerald); width: 0%; transition: width 0.3s; }
+    .svc-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 14px;
+    }
+    .svc-row:last-child { border-bottom: 0; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+    .tab-btn {
+      cursor: pointer;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .tab-btn.active { background: var(--surface-2); color: var(--text); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      color: var(--muted);
+      font-weight: 600;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    td { padding: 10px 8px; border-bottom: 1px solid rgba(45, 45, 50, 0.6); vertical-align: middle; }
+    .media-cell { display: flex; align-items: center; gap: 12px; }
+    .poster {
+      width: 34px;
+      height: 50px;
+      border-radius: 6px;
+      object-fit: cover;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+    }
+    .mono { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+    .code-box {
+      font-family: var(--mono);
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      padding: 14px 18px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      text-align: center;
+      color: var(--amber);
+      margin: 12px 0;
+    }
+    .banner {
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 14px;
+    }
+    .log-strip {
+      margin-top: 14px;
+      padding: 10px 14px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .hidden { display: none !important; }
+    @media (max-width: 760px) {
+      body { flex-direction: column; }
+      .sidebar { width: 100%; border-right: 0; border-bottom: 1px solid var(--border); }
+      .nav { flex-direction: row; overflow-x: auto; }
+      .main { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-dot"></span> arr2wetrakr</div>
+    <nav class="nav">
+      <button class="active" data-view="dashboard" onclick="switchView('dashboard')">Dashboard</button>
+      <button data-view="connect" onclick="switchView('connect')">Connect &amp; Setup</button>
+      <button data-view="history" onclick="switchView('history')">History &amp; Undo</button>
+    </nav>
+    <div class="sidebar-foot">Conservative 1-Way Sync</div>
+  </aside>
+
+  <main class="main">
+    <!-- DASHBOARD VIEW -->
+    <section id="view-dashboard">
+      <div class="topbar">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <h1>Sync Overview</h1>
+          <span class="pill" id="scheduler-pill">Scheduler: manual</span>
+        </div>
+        <div class="actions">
+          <button class="btn" id="btn-dry" onclick="runSync(false, null, false)">Run Dry-Run</button>
+          <button class="btn" id="btn-pilot" onclick="runSync(true, 4, false)">Pilot (4 items)</button>
+          <button class="btn btn-primary" id="btn-apply" onclick="runSync(true, null, false)">Apply Sync</button>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-title">WeTrakr Account <span class="pill" id="wt-pill">Checking...</span></div>
+          <div class="profile-row">
+            <div id="wt-avatar-wrap" class="avatar">?</div>
+            <div>
+              <div style="font-weight:700;font-size:15px" id="wt-user">Not connected</div>
+              <div class="mono" id="wt-plan">—</div>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
+            <span>Library Titles Quota</span>
+            <span id="wt-quota-text">—</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" id="wt-quota-bar"></div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Arr Sources</div>
+          <div class="svc-row">
+            <span>Radarr</span>
+            <span id="radarr-status" class="pill">—</span>
+          </div>
+          <div class="svc-row">
+            <span>Sonarr</span>
+            <span id="sonarr-status" class="pill">—</span>
+          </div>
+          <div class="svc-row">
+            <span>Webhooks</span>
+            <span id="webhook-status" class="mono">Ready</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            Catalog Cache &amp; Last Run
+            <button class="btn" style="padding:4px 8px;font-size:11px" onclick="runSync(false, null, true)">Refresh Cache</button>
+          </div>
+          <div class="svc-row">
+            <span>Cached IDs</span>
+            <span class="mono" id="cache-ids">0</span>
+          </div>
+          <div class="svc-row">
+            <span>Show Episode Maps</span>
+            <span class="mono" id="cache-shows">0</span>
+          </div>
+          <div class="svc-row">
+            <span>Latest Run</span>
+            <span class="mono" id="latest-run-label">None</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          Dry-Run &amp; Sync Preview
+          <span class="mono" id="preview-counts">Click "Run Dry-Run" to inspect changes</span>
+        </div>
+        <div class="tabs">
+          <button class="tab-btn active" id="tab-planned" onclick="switchPreviewTab('planned')">Planned Adds (0)</button>
+          <button class="tab-btn" id="tab-skipped" onclick="switchPreviewTab('skipped')">Skipped (0)</button>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Title</th>
+                <th>Type</th>
+                <th>Target / Reason</th>
+                <th>External IDs</th>
+              </tr>
+            </thead>
+            <tbody id="preview-tbody">
+              <tr><td colspan="4" style="color:var(--muted);text-align:center;padding:24px">No preview run yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="log-strip" id="status-log">Ready.</div>
+      </div>
+    </section>
+
+    <!-- CONNECT & SETUP VIEW -->
+    <section id="view-connect" class="hidden">
+      <div class="topbar">
+        <h1>Connect &amp; Setup</h1>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">Connect WeTrakr Account <span class="pill" id="login-pill">Idle</span></div>
+          <p style="font-size:13px;color:var(--muted);margin-top:0">
+            Authorize this instance using your WeTrakr account via Device Flow. Sync requests count against your own daily quota.
+          </p>
+          <div id="login-code-area" class="hidden">
+            <div class="code-box" id="login-code">----</div>
+            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+              <button class="btn" onclick="copyText(document.getElementById('login-code').textContent)">Copy Code</button>
+              <a class="btn btn-primary" id="login-link" href="https://wetrakr.com/activate" target="_blank" rel="noopener">Open wetrakr.com/activate ↗</a>
+            </div>
+          </div>
+          <div style="margin-top:14px">
+            <button class="btn btn-primary" id="btn-login-start" onclick="startLogin()">Start Device Login</button>
+          </div>
+          <div class="banner">
+            Safe one-way sync: existing WeTrakr copies and tracking statuses are never deleted or overwritten.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Targeted Webhooks</div>
+          <p style="font-size:13px;color:var(--muted);margin-top:0">
+            Add these endpoints in Radarr / Sonarr (<em>Settings → Connect → Webhook</em>) on <strong>On Import</strong> and <strong>On Upgrade</strong>. Only the downloaded movie or episodes are synced.
+          </p>
+          <div class="svc-row">
+            <span>Radarr Webhook</span>
+            <span class="mono" id="wh-radarr">/webhook/radarr</span>
+          </div>
+          <div class="svc-row">
+            <span>Sonarr Webhook</span>
+            <span class="mono" id="wh-sonarr">/webhook/sonarr</span>
+          </div>
+          <div class="banner" id="wh-secret-note">
+            Tip: set <code>WEBHOOK_SECRET</code> in <code>.env</code> and pass it via <code>X-Webhook-Secret</code> header.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- HISTORY & UNDO VIEW -->
+    <section id="view-history" class="hidden">
+      <div class="topbar">
+        <h1>History &amp; Undo</h1>
+        <button class="btn" onclick="loadRuns()">Refresh Runs</button>
+      </div>
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-title">Sync Run Journal</div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Run ID</th>
+                <th>Created</th>
+                <th>Status</th>
+                <th>Actions</th>
+                <th>Undo</th>
+              </tr>
+            </thead>
+            <tbody id="runs-tbody">
+              <tr><td colspan="5" style="color:var(--muted);text-align:center;padding:24px">Loading...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card hidden" id="undo-panel">
+        <div class="card-title">Undo Result <span class="mono" id="undo-run-label"></span></div>
+        <div id="undo-body" style="font-size:13px"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let currentPreview = { planned: [], skipped: [] };
+    let previewTab = 'planned';
+    let loginTimer = null;
+
+    function switchView(name) {
+      for (const id of ['dashboard', 'connect', 'history']) {
+        document.getElementById('view-' + id).classList.toggle('hidden', id !== name);
+        document.querySelector(`.nav button[data-view="${id}"]`).classList.toggle('active', id === name);
+      }
+      if (name === 'history') loadRuns();
+    }
+
+    function setLog(msg) {
+      document.getElementById('status-log').textContent = msg;
+    }
+
+    function copyText(text) {
+      navigator.clipboard?.writeText(text);
+      setLog('Copied: ' + text);
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function renderAvatar(acct) {
+      const wrap = document.getElementById('wt-avatar-wrap');
+      if (acct && acct.avatar_url) {
+        wrap.outerHTML = `<img id="wt-avatar-wrap" class="avatar" src="${escapeHtml(acct.avatar_url)}" alt="avatar" />`;
+      } else {
+        const ch = (acct && acct.username ? acct.username[0] : '?').toUpperCase();
+        wrap.outerHTML = `<div id="wt-avatar-wrap" class="avatar">${escapeHtml(ch)}</div>`;
+      }
+    }
+
+    function setSvcPill(id, svc) {
+      const el = document.getElementById(id);
+      if (!svc.configured) { el.className = 'pill'; el.textContent = 'Not configured'; }
+      else if (svc.ok) { el.className = 'pill ok'; el.textContent = 'OK' + (svc.version ? ' v' + svc.version : ''); }
+      else { el.className = 'pill err'; el.textContent = 'Error'; }
+    }
+
+    async function loadStatus() {
+      try {
+        const res = await fetch('/api/status');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        setSvcPill('radarr-status', data.arr.radarr);
+        setSvcPill('sonarr-status', data.arr.sonarr);
+
+        const wt = data.wetrakr;
+        const wtPill = document.getElementById('wt-pill');
+        if (!wt.logged_in) {
+          wtPill.className = 'pill warn'; wtPill.textContent = 'Not logged in';
+          document.getElementById('wt-user').textContent = 'Connect WeTrakr';
+          document.getElementById('wt-plan').textContent = 'Go to Connect & Setup';
+          renderAvatar(null);
+        } else if (wt.ok) {
+          wtPill.className = 'pill ok'; wtPill.textContent = 'Connected';
+          const acct = wt.account || {};
+          document.getElementById('wt-user').textContent = acct.display_name || acct.username || 'Connected';
+          document.getElementById('wt-plan').textContent = (acct.username ? '@' + acct.username : '') + (acct.plan ? ' • ' + acct.plan : '');
+          renderAvatar(acct);
+          const q = wt.quota || {};
+          if (typeof q.used === 'number' && typeof q.limit === 'number' && q.limit > 0) {
+            document.getElementById('wt-quota-text').textContent = `${q.used} / ${q.limit}`;
+            document.getElementById('wt-quota-bar').style.width = Math.min(100, (q.used / q.limit) * 100) + '%';
+          }
+        } else {
+          wtPill.className = 'pill err'; wtPill.textContent = 'Error';
+          document.getElementById('wt-user').textContent = wt.error || 'Auth error';
+        }
+
+        document.getElementById('cache-ids').textContent = data.cache?.ids ?? 0;
+        document.getElementById('cache-shows').textContent = data.cache?.show_episodes ?? 0;
+        document.getElementById('latest-run-label').textContent = data.latest_run ? `${data.latest_run.run_id.slice(0, 8)} (${data.latest_run.status})` : 'None';
+
+        const sched = data.scheduler || {};
+        document.getElementById('scheduler-pill').textContent = sched.enabled
+          ? `Scheduler: every ${sched.interval_hours}h`
+          : 'Scheduler: manual';
+
+        const wh = data.webhooks || {};
+        document.getElementById('webhook-status').textContent = wh.secret_enabled ? 'Protected' : 'Open (LAN)';
+        const origin = window.location.origin;
+        document.getElementById('wh-radarr').textContent = origin + '/webhook/radarr';
+        document.getElementById('wh-sonarr').textContent = origin + '/webhook/sonarr';
+      } catch (err) {
+        setLog('Status error: ' + err.message);
+      }
+    }
+
+    function switchPreviewTab(tab) {
+      previewTab = tab;
+      document.getElementById('tab-planned').classList.toggle('active', tab === 'planned');
+      document.getElementById('tab-skipped').classList.toggle('active', tab === 'skipped');
+      renderPreviewTable();
+    }
+
+    function renderPreviewTable() {
+      const rows = currentPreview[previewTab] || [];
+      const tbody = document.getElementById('preview-tbody');
+      if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:24px">No ${previewTab} items.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = rows.slice(0, 200).map(item => {
+        const poster = item.poster_url
+          ? `<img class="poster" src="${escapeHtml(item.poster_url)}" loading="lazy" alt="" onerror="this.style.display='none'" />`
+          : `<div class="poster">🎬</div>`;
+        const year = item.year ? ` (${item.year})` : '';
+        const ep = item.episodes ? ` • ${item.episodes} ep` : (item.season != null ? ` • S${String(item.season).padStart(2,'0')}E${String(item.episode).padStart(2,'0')}` : '');
+        const ids = Object.entries(item.ids || {}).map(([k, v]) => `${k}:${v}`).join(', ');
+        const badge = previewTab === 'planned'
+          ? `<span class="pill ok">${escapeHtml(item.target)}</span>`
+          : `<span class="pill warn">${escapeHtml(item.reason)}</span>`;
+        return `<tr>
+          <td><div class="media-cell">${poster}<div><div style="font-weight:600">${escapeHtml(item.title || 'Unknown')}${escapeHtml(year)}</div><div class="mono">${escapeHtml(ep.replace(/^ • /, ''))}</div></div></div></td>
+          <td><span class="pill">${escapeHtml(item.kind)}</span></td>
+          <td>${badge}</td>
+          <td class="mono">${escapeHtml(ids || '—')}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function runSync(apply, limit, refreshCache) {
+      const btns = ['btn-dry', 'btn-pilot', 'btn-apply'].map(id => document.getElementById(id));
+      btns.forEach(b => b.disabled = true);
+      setLog(apply ? 'Applying sync...' : 'Running dry-run...');
+      try {
+        const res = await fetch('/api/sync', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ apply, limit, refresh_cache: refreshCache })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+        currentPreview = data.details || { planned: [], skipped: [] };
+        document.getElementById('tab-planned').textContent = `Planned Adds (${currentPreview.planned.length})`;
+        document.getElementById('tab-skipped').textContent = `Skipped (${currentPreview.skipped.length})`;
+        document.getElementById('preview-counts').textContent = `mode=${data.mode} • requests=${data.requests} • cache hits=${data.cache?.hits ?? 0}`;
+        renderPreviewTable();
+        setLog(`Done (${data.mode}): requests=${data.requests}, partial_failure=${data.partial_failure}` + (data.run_id ? `, run_id=${data.run_id}` : ''));
+        loadStatus();
+      } catch (err) {
+        setLog('Sync failed: ' + err.message);
+      } finally {
+        btns.forEach(b => b.disabled = false);
+      }
+    }
+
+    async function startLogin() {
+      document.getElementById('btn-login-start').disabled = true;
+      const res = await fetch('/api/login/start', { method: 'POST' });
+      const data = await res.json();
+      updateLoginUi(data);
+      if (loginTimer) clearInterval(loginTimer);
+      loginTimer = setInterval(async () => {
+        const r = await fetch('/api/login/status');
+        const st = await r.json();
+        updateLoginUi(st);
+        if (st.status === 'connected' || st.status === 'error' || st.status === 'expired') {
+          clearInterval(loginTimer);
+          document.getElementById('btn-login-start').disabled = false;
+          loadStatus();
+        }
+      }, 2000);
+    }
+
+    function updateLoginUi(st) {
+      const pill = document.getElementById('login-pill');
+      const area = document.getElementById('login-code-area');
+      if (st.status === 'pending') {
+        pill.className = 'pill warn'; pill.textContent = 'Waiting for approval';
+        area.classList.remove('hidden');
+        document.getElementById('login-code').textContent = st.user_code || '----';
+        document.getElementById('login-link').href = st.verification_url || 'https://wetrakr.com/activate';
+      } else if (st.status === 'connected') {
+        pill.className = 'pill ok'; pill.textContent = 'Connected';
+        area.classList.add('hidden');
+      } else if (st.status === 'error' || st.status === 'expired') {
+        pill.className = 'pill err'; pill.textContent = st.error || st.status;
+      }
+    }
+
+    async function loadRuns() {
+      const res = await fetch('/api/runs');
+      const data = await res.json();
+      const tbody = document.getElementById('runs-tbody');
+      const runs = data.runs || [];
+      if (!runs.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:24px">No recorded sync runs found.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = runs.map(r => {
+        const cls = r.status === 'success' ? 'ok' : (r.status === 'partial' ? 'warn' : '');
+        return `<tr>
+          <td class="mono">${escapeHtml(r.run_id.slice(0, 12))}</td>
+          <td class="mono">${escapeHtml(r.created_at)}</td>
+          <td><span class="pill ${cls}">${escapeHtml(r.status)}</span></td>
+          <td class="mono">${r.ready} ready • ${r.undone} undone</td>
+          <td>
+            <button class="btn" style="padding:4px 10px;font-size:12px" onclick="runUndo('${escapeHtml(r.run_id)}', false)">Preview</button>
+            <button class="btn btn-danger" style="padding:4px 10px;font-size:12px" onclick="runUndo('${escapeHtml(r.run_id)}', true)">Undo</button>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function runUndo(runId, apply) {
+      const res = await fetch(`/api/undo/${encodeURIComponent(runId)}`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ apply })
+      });
+      const data = await res.json();
+      const panel = document.getElementById('undo-panel');
+      panel.classList.remove('hidden');
+      document.getElementById('undo-run-label').textContent = runId;
+      document.getElementById('undo-body').textContent = res.ok
+        ? `Mode: ${data.mode} | Eligible (ready): ${data.ready} | Skipped: ${data.skipped} | Undone: ${data.undone}`
+        : `Error: ${data.detail || 'Undo failed'}`;
+      if (apply && res.ok) loadRuns();
+    }
+
+    loadStatus();
+  </script>
+</body>
+</html>

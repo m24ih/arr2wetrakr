@@ -164,7 +164,7 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
         key = (entry.get("target"), entry.get("kind"), entry.get("copy_key") or tuple(sorted((entry.get("ids") or {}).items())))
         planned_lookup[key] = entry
 
-    def record_canonical_skip(reason, *, kind, ids=None, count=1, season=None, episode=None, title=None, year=None):
+    def record_canonical_skip(reason, *, kind, ids=None, count=1, season=None, episode=None, title=None, year=None, poster_url=None):
         skip_reasons[reason] = skip_reasons.get(reason, 0) + count
         item = {"reason": reason, "kind": kind}
         if title:
@@ -179,14 +179,16 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
             item["episode"] = episode
         if count > 1:
             item["count"] = count
+        if poster_url:
+            item["poster_url"] = poster_url
         skipped_items.append(item)
 
     def find_meta(target, kind, row):
         lookup_key = (target, kind[:-1], row.get("copy_key") or tuple(sorted(_ids(row).items())))
         entry = planned_lookup.get(lookup_key)
         if not entry:
-            return (None, None)
-        return (entry.get("title"), entry.get("year"))
+            return (None, None, None)
+        return (entry.get("title"), entry.get("year"), entry.get("poster_url"))
 
     surviving_planned = []
     skipped = {"tracking": 0, "library_movies": 0, "library_episodes": 0}
@@ -198,8 +200,8 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
             if canonical is None or canonical in protected:
                 skipped["tracking"] += 1
                 reason = "not_in_catalog" if canonical is None else "already_tracked"
-                title, year = find_meta("tracking", kind, row)
-                record_canonical_skip(reason, kind=f"tracking_{kind[:-1]}", ids=_ids(row), title=title, year=year)
+                title, year, poster_url = find_meta("tracking", kind, row)
+                record_canonical_skip(reason, kind=f"tracking_{kind[:-1]}", ids=_ids(row), title=title, year=year, poster_url=poster_url)
                 continue
             protected.add(canonical)
             selected.append({"id": canonical, "status": row["status"]})
@@ -221,8 +223,8 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
         if canonical is None or canonical in protected:
             skipped["library_movies"] += 1
             reason = "not_in_catalog" if canonical is None else "already_owned"
-            title, year = find_meta("library", "movies", row)
-            record_canonical_skip(reason, kind="movie", ids=_ids(row), title=title, year=year)
+            title, year, poster_url = find_meta("library", "movies", row)
+            record_canonical_skip(reason, kind="movie", ids=_ids(row), title=title, year=year, poster_url=poster_url)
             continue
         protected.add(canonical)
         selected.append({**row, "id": canonical})
@@ -295,7 +297,7 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
     for row in plan.library["shows"]:
         canonical = resolve(row, "shows")
         count = sum(len(season["episodes"]) for season in row["seasons"])
-        title, year = find_meta("library", "shows", row)
+        title, year, poster_url = find_meta("library", "shows", row)
         existing_key = copy_keys.get(row.get("copy_key"), [])
         managed_owned = (
             bool(existing_key)
@@ -305,7 +307,7 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
         if canonical is None or (existing_key and not managed_owned):
             skipped["library_episodes"] += count
             reason = "not_in_catalog" if canonical is None else "unmanaged_copy_key"
-            record_canonical_skip(reason, kind="show", ids=_ids(row), count=count, title=title, year=year)
+            record_canonical_skip(reason, kind="show", ids=_ids(row), count=count, title=title, year=year, poster_url=poster_url)
             continue
         valid_eps = show_episodes(canonical)
         seasons = []
@@ -315,10 +317,10 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
                 identity = (canonical, season["number"], episode["number"])
                 if identity in owned:
                     skipped["library_episodes"] += 1
-                    record_canonical_skip("already_owned", kind="episode", ids=_ids(row), season=season["number"], episode=episode["number"], title=title, year=year)
+                    record_canonical_skip("already_owned", kind="episode", ids=_ids(row), season=season["number"], episode=episode["number"], title=title, year=year, poster_url=poster_url)
                 elif valid_eps is not None and (season["number"], episode["number"]) not in valid_eps:
                     skipped["library_episodes"] += 1
-                    record_canonical_skip("missing_in_catalog", kind="episode", ids=_ids(row), season=season["number"], episode=episode["number"], title=title, year=year)
+                    record_canonical_skip("missing_in_catalog", kind="episode", ids=_ids(row), season=season["number"], episode=episode["number"], title=title, year=year, poster_url=poster_url)
                 else:
                     remaining.append(episode)
                     owned.add(identity)
@@ -552,12 +554,24 @@ def _collect_status(client, settings):
                     for k in ("used", "limit")
                     if type(quotas[0].get(k)) is int
                 }
+            info = account.get("info") if isinstance(account, dict) and isinstance(account.get("info"), dict) else {}
+            images = account.get("images") if isinstance(account, dict) and isinstance(account.get("images"), dict) else {}
+            avatar = images.get("avatar") if isinstance(images.get("avatar"), str) else None
+            avatar_url = None
+            if avatar:
+                if avatar.startswith(("https://", "http://")):
+                    avatar_url = avatar
+                elif "/" not in avatar and "\\" not in avatar and ".." not in avatar:
+                    avatar_url = f"https://api.wetrakr.com/uploads/avatars/{avatar}"
             wetrakr_status = {
                 "logged_in": True,
                 "ok": True,
                 "account": {
                     "id": account.get("id") if isinstance(account, dict) else None,
-                    "username": account.get("username") if isinstance(account, dict) else None,
+                    "username": info.get("username") or (account.get("username") if isinstance(account, dict) else None),
+                    "display_name": info.get("display_name"),
+                    "plan": account.get("plan") if isinstance(account, dict) else None,
+                    "avatar_url": avatar_url,
                 },
                 "quota": quota_info,
                 "error": None,
@@ -643,15 +657,34 @@ def main() -> int:
     daemon_parser.add_argument("--interval", type=float, help="Sync interval in hours (defaults to SYNC_INTERVAL_HOURS).")
     daemon_parser.add_argument("--dry-run", action="store_true", help="Run scheduled checks without writing changes.")
     daemon_parser.add_argument("--run-on-start", action="store_true", help="Run one sync immediately before waiting.")
+    serve_parser = subparsers.add_parser("serve", help="Start the Web UI, scheduler, and webhook server.")
+    serve_parser.add_argument("--host", help="Bind address (defaults to WEB_HOST / 0.0.0.0).")
+    serve_parser.add_argument("--port", type=int, help="Port to listen on (defaults to WEB_PORT / 8787).")
+    serve_parser.add_argument("--no-scheduler", action="store_true", help="Disable background periodic sync.")
     args = parser.parse_args()
     if args.command in ("sync", "runs") and args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     if args.command == "daemon" and args.interval is not None and args.interval <= 0:
         parser.error("--interval must be positive")
+    if args.command == "serve" and args.port is not None and not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
     try:
         settings = Settings()
         if args.command == "check-config":
             print("Configuration is valid.")
+            return 0
+        if args.command == "serve":
+            import uvicorn
+
+            from arr2wetrakr.web import create_app
+
+            app = create_app(settings, start_scheduler=not args.no_scheduler)
+            uvicorn.run(
+                app,
+                host=args.host or settings.web_host,
+                port=args.port or settings.web_port,
+                log_level="info",
+            )
             return 0
         if args.command == "daemon":
             from arr2wetrakr.scheduler import SyncScheduler

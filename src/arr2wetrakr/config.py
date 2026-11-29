@@ -33,12 +33,32 @@ class Settings(BaseSettings):
     )
     digital_source: str | None = None
     sync_interval_hours: float = Field(default=6.0, gt=0)
+    web_host: str = "0.0.0.0"
+    web_port: int = Field(default=8787, ge=1, le=65535)
+    web_auth_username: str | None = None
+    web_auth_password: SecretStr | None = None
+    webhook_secret: SecretStr | None = None
+    webhook_debounce_seconds: float = Field(default=30.0, ge=0)
 
     @field_validator("sync_interval_hours", mode="before")
     @classmethod
     def _default_interval_when_empty(cls, value):
         if isinstance(value, str) and not value.strip():
             return 6.0
+        return value
+
+    @field_validator("web_port", mode="before")
+    @classmethod
+    def _default_web_port_when_empty(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return 8787
+        return value
+
+    @field_validator("webhook_debounce_seconds", mode="before")
+    @classmethod
+    def _default_debounce_when_empty(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return 30.0
         return value
 
     @field_validator(
@@ -48,6 +68,9 @@ class Settings(BaseSettings):
         "sonarr_url",
         "sonarr_api_key",
         "digital_source",
+        "web_auth_username",
+        "web_auth_password",
+        "webhook_secret",
         mode="before",
     )
     @classmethod
