@@ -5,6 +5,13 @@ from types import SimpleNamespace
 from arr2wetrakr import cli
 
 
+def test_progress_item_name_uses_title_match_then_transfer_fallback():
+    names = {("movie", (("tmdb", "603"),)): "Dune: Part Two (2024)"}
+
+    assert cli._progress_item_name("movie", {"ids": {"tmdb": 603}}, names) == "Dune: Part Two (2024)"
+    assert cli._progress_item_name("show", {"ids": {"tvdb": 81189}}, names) == "show transfer"
+
+
 class Client:
     def __init__(self, failure=False):
         self.posts = []

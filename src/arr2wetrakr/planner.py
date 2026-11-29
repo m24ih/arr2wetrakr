@@ -186,6 +186,7 @@ def plan_sync(
     digital_source=None,
     library_all_movies=None,
     library_all_episodes=None,
+    on_progress=None,
 ):
     library = {"movies": [], "shows": []}
     tracking = {"movies": [], "shows": []}
@@ -260,6 +261,8 @@ def plan_sync(
     for movie in inventory.movies:
         ids = _ids(movie)
         title = movie.get("title")
+        if on_progress:
+            on_progress("planning", str(title or "Unknown movie"))
         year = movie.get("year")
         poster = _poster_url(movie)
         if not ids or safe(ids, [m for m in inventory.movies if m is not movie]) != []:
@@ -298,6 +301,8 @@ def plan_sync(
     for show in inventory.series:
         ids = _ids(show)
         title = show.get("title")
+        if on_progress:
+            on_progress("planning", str(title or "Unknown series"))
         year = show.get("year")
         poster = _poster_url(show)
         if not ids or safe(ids, [s for s in inventory.series if s is not show]) != []:

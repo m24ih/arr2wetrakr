@@ -1,6 +1,7 @@
 """Read and validate a complete Radarr and Sonarr library inventory."""
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -70,7 +71,12 @@ def _validate_records(service: str, resource: str, records: list[dict[str, Any]]
                 )
 
 
-def read_inventory(settings: Settings, *, transport: httpx.BaseTransport | None = None) -> Inventory:
+def read_inventory(
+    settings: Settings,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    on_progress: Callable[[str, str], None] | None = None,
+) -> Inventory:
     """Fetch Radarr and/or Sonarr records using isolated service credentials."""
     movies: list[dict[str, Any]] = []
     movie_files: list[dict[str, Any]] = []
@@ -84,10 +90,14 @@ def read_inventory(settings: Settings, *, transport: httpx.BaseTransport | None 
             trust_env=False,
             timeout=30,
         ) as radarr:
+            if on_progress:
+                on_progress("checking", "Radarr inventory")
             movies = _get_list(radarr, "Radarr", "movie")
             _validate_records("Radarr", "movie", movies, {"id": int, "monitored": bool})
             lookup_movies = []
             for movie in movies:
+                if on_progress:
+                    on_progress("checking", str(movie.get("title") or "Unknown movie"))
                 declared = movie.get("hasFile")
                 if declared is not None and not isinstance(declared, bool):
                     raise InventoryError("Radarr movie has an invalid hasFile value")
@@ -129,6 +139,8 @@ def read_inventory(settings: Settings, *, transport: httpx.BaseTransport | None 
                     lookup_movies.append(movie)
 
             for movie in lookup_movies:
+                if on_progress:
+                    on_progress("checking", str(movie.get("title") or "Unknown movie"))
                 movie_files.extend(
                     _get_list(radarr, "Radarr", "moviefile", {"movieId": movie["id"]})
                 )
@@ -146,8 +158,12 @@ def read_inventory(settings: Settings, *, transport: httpx.BaseTransport | None 
             trust_env=False,
             timeout=30,
         ) as sonarr:
+            if on_progress:
+                on_progress("checking", "Sonarr inventory")
             series = _get_list(sonarr, "Sonarr", "series")
             for item in series:
+                if on_progress:
+                    on_progress("checking", str(item.get("title") or "Unknown series"))
                 series_id = item.get("id")
                 if not isinstance(series_id, int) or isinstance(series_id, bool):
                     raise InventoryError("Sonarr series response contains an invalid or missing id")

@@ -184,6 +184,9 @@
       margin: 8px 0 6px;
     }
     .progress-fill { height: 100%; background: var(--emerald); width: 0%; transition: width 0.3s; }
+    .sync-progress { display: flex; align-items: center; gap: 9px; min-height: 18px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+    .sync-spinner { width: 13px; height: 13px; border: 2px solid var(--border); border-top-color: var(--emerald); border-radius: 50%; animation: sync-spin 0.75s linear infinite; flex: 0 0 auto; }
+    @keyframes sync-spin { to { transform: rotate(360deg); } }
     .svc-row {
       display: flex;
       justify-content: space-between;
@@ -400,6 +403,7 @@
             </tbody>
           </table>
         </div>
+        <div class="sync-progress hidden" id="sync-progress" aria-live="polite"><span class="sync-spinner" aria-hidden="true"></span><span id="sync-progress-name"></span></div>
         <div class="log-strip" id="status-log">Ready.</div>
       </div>
     </section>
@@ -546,6 +550,12 @@
 
     function setLog(msg) {
       document.getElementById('status-log').textContent = msg;
+    }
+
+    function setSyncProgress(name) {
+      const panel = document.getElementById('sync-progress');
+      panel.classList.toggle('hidden', !name);
+      document.getElementById('sync-progress-name').textContent = name || '';
     }
 
     function copyText(text, btnEl) {
@@ -760,15 +770,29 @@
     async function runSync(apply, limit, refreshCache) {
       const btns = ['btn-dry', 'btn-pilot', 'btn-apply'].map(id => document.getElementById(id));
       btns.forEach(b => b.disabled = true);
+      setSyncProgress('Starting…');
       setLog(apply ? 'Applying sync...' : 'Running dry-run...');
       try {
         const res = await fetch('/api/sync', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ apply, limit, refresh_cache: refreshCache })
+          body: JSON.stringify({ apply, limit, refresh_cache: refreshCache, progress: true })
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+        const started = await res.json();
+        if (!res.ok) throw new Error(started.detail || ('HTTP ' + res.status));
+        let state;
+        do {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          const progressRes = await fetch('/api/sync/progress/' + encodeURIComponent(started.task_id));
+          state = await progressRes.json();
+          if (!progressRes.ok) throw new Error(state.detail || ('HTTP ' + progressRes.status));
+          if (state.status === 'running') {
+            const phase = state.phase === 'transferring' ? 'Transferring' : (state.phase === 'planning' ? 'Planning' : (state.phase === 'checking' ? 'Checking' : 'Working'));
+            setSyncProgress(`${phase}: ${state.name || '…'}`);
+          }
+        } while (state.status === 'running');
+        if (state.status === 'error') throw new Error(state.error || 'Sync failed');
+        const data = state.result;
         currentPreview = data.details || { planned: [], skipped: [] };
         document.getElementById('tab-planned').textContent = `Planned Adds (${currentPreview.planned.length})`;
         document.getElementById('tab-skipped').textContent = `Skipped (${currentPreview.skipped.length})`;
@@ -779,6 +803,7 @@
       } catch (err) {
         setLog('Sync failed: ' + err.message);
       } finally {
+        setSyncProgress('');
         btns.forEach(b => b.disabled = false);
       }
     }

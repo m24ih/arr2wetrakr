@@ -1,5 +1,6 @@
 """Tests for the FastAPI Web UI, Device Login API, and targeted webhooks."""
 
+import threading
 import time
 from types import SimpleNamespace
 
@@ -121,6 +122,54 @@ def test_health_index_status_and_poster_in_sync(tmp_path, monkeypatch):
     assert sync_res["details"]["planned"][0]["poster_url"] == "https://image.tmdb.org/t/p/w500/dune2.jpg"
 
     assert client.get("/api/runs").json() == {"runs": []}
+
+
+def test_sync_progress_reports_current_title_and_result(tmp_path):
+    reported = threading.Event()
+    continue_sync = threading.Event()
+
+    def progress_sync(client, settings, *, apply=False, limit=None, recorder=None, refresh_cache=False, verbose=False, on_progress=None):
+        on_progress("checking", "Arrival (2016)")
+        reported.set()
+        assert continue_sync.wait(timeout=2)
+        on_progress("transferring", "Dune: Part Two (2024)")
+        return {"mode": "apply" if apply else "dry-run", "planned": {}, "requests": 1, "partial_failure": False}
+
+    app = create_app(_make_settings(tmp_path), client_factory=FakeWeTrakr, recorder_factory=FakeRecorder, sync_fn=progress_sync)
+    client = TestClient(app)
+    started = client.post("/api/sync", json={"apply": False, "progress": True}).json()
+    assert reported.wait(timeout=2)
+    state = client.get(f"/api/sync/progress/{started['task_id']}").json()
+    assert state["status"] == "running"
+    assert state["phase"] == "checking"
+    assert state["name"] == "Arrival (2016)"
+
+    continue_sync.set()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        state = client.get(f"/api/sync/progress/{started['task_id']}").json()
+        if state["status"] == "complete":
+            break
+        time.sleep(0.01)
+    assert state["status"] == "complete"
+    assert state["result"]["mode"] == "dry-run"
+    assert client.get("/api/sync/progress/unknown").status_code == 404
+
+    def failed_sync(*args, **kwargs):
+        raise ValueError("Arr request failed")
+
+    app2 = create_app(_make_settings(tmp_path / "failed"), client_factory=FakeWeTrakr, sync_fn=failed_sync)
+    failed_client = TestClient(app2)
+    failed_task = failed_client.post("/api/sync", json={"progress": True}).json()["task_id"]
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        failed_state = failed_client.get(f"/api/sync/progress/{failed_task}").json()
+        if failed_state["status"] != "running":
+            break
+        time.sleep(0.01)
+    assert failed_state["status"] == "error"
+    assert failed_state["error"] == "Arr request failed"
+    assert client.get(f"/api/sync/progress/{started['task_id']}").json()["status"] == "complete"
 
 
 def test_basic_auth_protects_ui_and_api_but_not_health(tmp_path):

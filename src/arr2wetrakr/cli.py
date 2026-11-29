@@ -38,6 +38,11 @@ def _ids(row):
             if k in ("tmdb", "tvdb", "imdb") and v}
 
 
+def _progress_item_name(kind, row, planned_names):
+    ids = tuple(sorted(_ids(row).items()))
+    return planned_names.get((kind, ids)) or f"{kind} transfer"
+
+
 def _new_titles(plan, existing):
     """Count distinct new titles, failing closed on unresolvable identities."""
     if not any(plan.library.values()):
@@ -113,7 +118,7 @@ def _items(mapping):
                 yield kind, {**row, "seasons": seasons}
 
 
-def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_episodes, catalog_cache=None, cache_stats=None):
+def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_episodes, catalog_cache=None, cache_stats=None, on_progress=None):
     """Resolve write candidates and protect canonical target identities."""
     cache = {}
 
@@ -196,6 +201,9 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
         protected = {row["id"] for row in tracking[kind]}
         selected = []
         for row in plan.tracking[kind]:
+            if on_progress:
+                title, year, _ = find_meta("tracking", kind, row)
+                on_progress("checking", f"{title} ({year})" if title and year else title or f"Unknown {kind[:-1]}")
             canonical = resolve(row, kind)
             if canonical is None or canonical in protected:
                 skipped["tracking"] += 1
@@ -219,6 +227,9 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
         protected.add(media["id"])
     selected = []
     for row in plan.library["movies"]:
+        if on_progress:
+            title, year, _ = find_meta("library", "movies", row)
+            on_progress("checking", f"{title} ({year})" if title and year else title or "Unknown movie")
         canonical = resolve(row, "movies")
         if canonical is None or canonical in protected:
             skipped["library_movies"] += 1
@@ -295,6 +306,9 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
 
     selected_shows = []
     for row in plan.library["shows"]:
+        if on_progress:
+            title, year, _ = find_meta("library", "shows", row)
+            on_progress("checking", f"{title} ({year})" if title and year else title or "Unknown series")
         canonical = resolve(row, "shows")
         count = sum(len(season["episodes"]) for season in row["seasons"])
         title, year, poster_url = find_meta("library", "shows", row)
@@ -347,8 +361,8 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
     return skipped
 
 
-def _sync(client, settings, apply=False, limit=None, recorder=None, refresh_cache=False, verbose=False):
-    inventory = read_inventory(settings)
+def _sync(client, settings, apply=False, limit=None, recorder=None, refresh_cache=False, verbose=False, on_progress=None):
+    inventory = read_inventory(settings, on_progress=on_progress) if on_progress else read_inventory(settings)
     existing = {kind: list(client.pages("/sync/library/" + kind, {"ownership": "all", "extended": "metadata", "limit": 100})) for kind in ("movies", "shows")}
     owned_movies = list(client.pages("/sync/library/movies", {"ownership": "owned", "extended": "metadata", "limit": 100}))
     episodes = list(client.pages("/sync/library/episodes", {"ownership": "owned", "limit": 100}))
@@ -365,12 +379,15 @@ def _sync(client, settings, apply=False, limit=None, recorder=None, refresh_cach
                 if not isinstance(media, dict) or media.get("type", row.get("type")) != kind[:-1] or type(media.get("id")) is not int or media["id"] <= 0:
                     raise WeTrakrError("Tracking response lacks valid title identity")
                 tracking[kind].append(media)
-    plan = plan_sync(inventory, owned_movies, episodes, tracking["movies"], tracking["shows"], digital_source=settings.digital_source, library_all_movies=existing["movies"], library_all_episodes=all_episodes)
+    plan_args = {"digital_source": settings.digital_source, "library_all_movies": existing["movies"], "library_all_episodes": all_episodes}
+    if on_progress:
+        plan_args["on_progress"] = on_progress
+    plan = plan_sync(inventory, owned_movies, episodes, tracking["movies"], tracking["shows"], **plan_args)
     token_path = getattr(settings, "token_path", None)
     catalog_cache = CatalogCache(token_path, refresh=refresh_cache) if token_path else None
     cache_stats = {"hits": 0, "misses": 0}
     try:
-        skipped = _canonical_filter(client, plan, tracking, owned_movies, episodes, all_episodes, catalog_cache=catalog_cache, cache_stats=cache_stats)
+        skipped = _canonical_filter(client, plan, tracking, owned_movies, episodes, all_episodes, catalog_cache=catalog_cache, cache_stats=cache_stats, on_progress=on_progress)
     finally:
         if catalog_cache is not None:
             catalog_cache.save()
@@ -451,7 +468,17 @@ def _sync(client, settings, apply=False, limit=None, recorder=None, refresh_cach
     if recorder is not None and batches:
         summary["run_id"] = recorder.run_id
         print(f"Sync run ID: {recorder.run_id}", file=sys.stderr, flush=True)
+    planned_names = {
+        (entry.get("kind"), tuple(sorted((key, str(value).lower()) for key, value in (entry.get("ids") or {}).items()))):
+            (f"{entry['title']} ({entry['year']})" if entry.get("title") and entry.get("year") else entry.get("title"))
+        for entry in details.get("planned", [])
+    }
     for target, payload, _ in batches:
+        if on_progress:
+            kind = "movie" if payload.get("movies") else "show"
+            rows = payload.get("movies") or payload.get("shows") or []
+            names = [_progress_item_name(kind, row, planned_names) for row in rows]
+            on_progress("transferring", ", ".join(names))
         payload = {key: value for key, value in payload.items() if value}
         if target == "tracking":
             payload["allow_rewatch"] = False

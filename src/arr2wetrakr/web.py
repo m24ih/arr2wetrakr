@@ -2,6 +2,7 @@
 
 import secrets
 import threading
+import uuid
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from pathlib import Path
@@ -35,6 +36,7 @@ class SyncRequest(BaseModel):
     apply: bool = False
     limit: int | None = None
     refresh_cache: bool = False
+    progress: bool = False
 
 
 class UndoRequest(BaseModel):
@@ -228,6 +230,9 @@ def create_app(
     login_manager = _DeviceLoginManager(settings, client_factory)
     debouncer = _SonarrDebouncer(settings, client_factory, recorder_factory, sync_show_episodes_fn)
     stop_event = threading.Event()
+    sync_progress: dict[str, dict[str, Any]] = {}
+    sync_progress_lock = threading.Lock()
+    max_sync_progress_tasks = 100
     scheduler = SyncScheduler(
         settings,
         interval_seconds=float(getattr(settings, "sync_interval_hours", 6.0)) * 3600.0,
@@ -358,6 +363,47 @@ def create_app(
     def api_sync(body: SyncRequest):
         if body.limit is not None and body.limit < 1:
             raise HTTPException(status_code=400, detail="limit must be positive")
+        if body.progress:
+            task_id = uuid.uuid4().hex
+            with sync_progress_lock:
+                while len(sync_progress) >= max_sync_progress_tasks:
+                    old_id = next((key for key, value in sync_progress.items() if value.get("status") in ("complete", "error")), None)
+                    if old_id is None:
+                        raise HTTPException(status_code=503, detail="Too many sync tasks are running")
+                    sync_progress.pop(old_id)
+                sync_progress[task_id] = {"status": "running", "phase": "starting", "name": "Starting sync…"}
+
+            def report(phase: str, name: str) -> None:
+                with sync_progress_lock:
+                    state = sync_progress.get(task_id)
+                    if state is not None:
+                        state.update(phase=phase, name=name)
+
+            def run_with_progress() -> None:
+                try:
+                    with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
+                        effective, _, _ = _active_context(client)
+                        if not effective.has_radarr and not effective.has_sonarr:
+                            raise WeTrakrError("Configure Radarr or Sonarr in Connect & Setup first")
+                        recorder = recorder_factory(client, settings.token_path) if body.apply else None
+                        result = sync_fn(
+                            client,
+                            effective,
+                            apply=body.apply,
+                            limit=body.limit,
+                            recorder=recorder,
+                            refresh_cache=body.refresh_cache,
+                            verbose=True,
+                            on_progress=report,
+                        )
+                    with sync_progress_lock:
+                        sync_progress[task_id].update(status="complete", phase="complete", name="", result=result)
+                except (InventoryError, WeTrakrError, OSError, ValueError, RuntimeError) as exc:
+                    with sync_progress_lock:
+                        sync_progress[task_id].update(status="error", phase="error", name="", error=str(exc))
+
+            threading.Thread(target=run_with_progress, daemon=True).start()
+            return {"task_id": task_id}
         try:
             with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
                 effective, _, _ = _active_context(client)
@@ -375,6 +421,14 @@ def create_app(
                 )
         except (InventoryError, WeTrakrError, OSError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @app.get("/api/sync/progress/{task_id}", dependencies=[Depends(require_web_auth)])
+    def api_sync_progress(task_id: str):
+        with sync_progress_lock:
+            state = sync_progress.get(task_id)
+            if state is None:
+                raise HTTPException(status_code=404, detail="Sync task not found")
+            return dict(state)
 
     @app.get("/api/runs", dependencies=[Depends(require_web_auth)])
     def api_runs():
