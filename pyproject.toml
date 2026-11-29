@@ -15,3 +15,10 @@ dev = ["pytest", "ruff"]
 
 [project.scripts]
 arr2wetrakr = "arr2wetrakr.cli:main"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src/arr2wetrakr", "README.md", "pyproject.toml", "uv.lock", "tests"]
+exclude = ["/.gitignore"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/arr2wetrakr"]
