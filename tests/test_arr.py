@@ -66,6 +66,7 @@ def test_reads_full_inventory_with_isolated_keys_and_keeps_shared_associations(s
                if key[1].endswith("episode") or key[1].endswith("episodefile"))
     assert len(inventory.movies) == 2
     assert inventory.movies[1]["hasFile"] is False
+    assert "movieFileId" not in inventory.movies[0]  # two files: no guessed single ID
     assert [episode["seriesId"] for episode in inventory.episodes] == [3, 3]
     assert len(inventory.movie_files) == 2
     assert len(inventory.episode_files) == 1
@@ -148,7 +149,7 @@ def test_uses_embedded_moviefile_and_skips_known_missing_files(settings):
             return httpx.Response(200, json=[
                 {"id": 1, "monitored": True, "hasFile": False},
                 {"id": 2, "monitored": True, "hasFile": True,
-                 "movieFileId": 22, "movieFile": {"id": 22, "path": "/movie.mkv"}},
+                 "movieFile": {"id": 22, "path": "/movie.mkv"}},
             ])
         if request.url.path.endswith("/series"):
             return httpx.Response(200, json=[])
@@ -162,6 +163,24 @@ def test_uses_embedded_moviefile_and_skips_known_missing_files(settings):
     ]
     assert inventory.movie_files == [{"id": 22, "path": "/movie.mkv", "movieId": 2}]
     assert [movie["hasFile"] for movie in inventory.movies] == [False, True]
+    assert inventory.movies[1]["movieFileId"] == 22
+
+
+def test_sets_movie_file_id_when_fallback_returns_exactly_one_file(settings):
+    def respond(request):
+        if request.url.path.endswith("/movie"):
+            return httpx.Response(200, json=[
+                {"id": 1, "monitored": True, "hasFile": True},
+            ])
+        if request.url.path.endswith("/moviefile"):
+            assert dict(request.url.params) == {"movieId": "1"}
+            return httpx.Response(200, json=[{"id": 11, "movieId": 1, "path": "/movie.mkv"}])
+        if request.url.path.endswith("/series"):
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"Unexpected request: {request.url.path}")
+
+    inventory = read_inventory(settings, transport=httpx.MockTransport(respond))
+    assert inventory.movies[0]["movieFileId"] == 11
 
 
 def test_keeps_reported_file_state_with_stale_or_zero_file_id(settings):

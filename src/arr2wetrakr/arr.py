@@ -133,6 +133,7 @@ def read_inventory(settings: Settings, *, transport: httpx.BaseTransport | None 
     movie_ids = {movie["id"] for movie in movies}
     movie_file_ids: dict[int, int] = {}
     movie_file_counts: dict[int, int] = {}
+    movie_file_ids_by_movie: dict[int, list[int]] = {}
     for item in movie_files:
         if item["movieId"] not in movie_ids:
             raise InventoryError("Radarr moviefile references an unknown movie")
@@ -140,9 +141,13 @@ def read_inventory(settings: Settings, *, transport: httpx.BaseTransport | None 
             raise InventoryError("Radarr moviefile response contains a duplicate id")
         movie_file_ids[item["id"]] = item["movieId"]
         movie_file_counts[item["movieId"]] = movie_file_counts.get(item["movieId"], 0) + 1
+        movie_file_ids_by_movie.setdefault(item["movieId"], []).append(item["id"])
     for movie in movies:
         declared = movie.get("hasFile")
         file_id = movie.get("movieFileId")
+        associated_file_ids = movie_file_ids_by_movie.get(movie["id"], [])
+        if file_id is None and len(associated_file_ids) == 1:
+            movie["movieFileId"] = associated_file_ids[0]
         # Some Arr entries retain a stale file ID after the file record disappears.
         # Keep the reported hasFile state for planning, while retaining only real file records.
         actual = (declared is True or movie_file_counts.get(movie["id"], 0) > 0
