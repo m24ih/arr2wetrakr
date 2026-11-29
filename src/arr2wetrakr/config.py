@@ -1,5 +1,8 @@
 """Load and validate application configuration."""
 
+import os
+from pathlib import Path
+
 from pydantic import AnyHttpUrl, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -18,3 +21,6 @@ class Settings(BaseSettings):
     radarr_api_key: SecretStr = Field(min_length=1)
     sonarr_url: AnyHttpUrl
     sonarr_api_key: SecretStr = Field(min_length=1)
+
+    token_path: Path = Field(default_factory=lambda: Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "arr2wetrakr" / "tokens.json")
+    digital_source: str | None = None
