@@ -814,14 +814,28 @@
       const data = await res.json();
       updateLoginUi(data);
       if (loginTimer) clearInterval(loginTimer);
+      loginTimer = null;
+      if (['connected', 'error', 'expired'].includes(data.status)) {
+        document.getElementById('btn-login-start').disabled = false;
+        loadStatus();
+        return;
+      }
+      let polling = false;
       loginTimer = setInterval(async () => {
-        const r = await fetch('/api/login/status');
-        const st = await r.json();
-        updateLoginUi(st);
-        if (st.status === 'connected' || st.status === 'error' || st.status === 'expired') {
-          clearInterval(loginTimer);
-          document.getElementById('btn-login-start').disabled = false;
-          loadStatus();
+        if (polling) return;
+        polling = true;
+        try {
+          const r = await fetch('/api/login/status');
+          const st = await r.json();
+          updateLoginUi(st);
+          if (st.status === 'connected' || st.status === 'error' || st.status === 'expired') {
+            clearInterval(loginTimer);
+            loginTimer = null;
+            document.getElementById('btn-login-start').disabled = false;
+            loadStatus();
+          }
+        } finally {
+          polling = false;
         }
       }, 2000);
     }
@@ -839,11 +853,9 @@
       } else if (st.status === 'connected') {
         pill.className = 'pill ok'; pill.textContent = 'Connected';
         area.classList.add('hidden');
-        loginTimer = null;
       } else if (st.status === 'error' || st.status === 'expired') {
         pill.className = 'pill err'; pill.textContent = st.error || st.status;
         startBtn.classList.remove('hidden');
-        loginTimer = null;
       }
     }
 
