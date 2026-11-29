@@ -1,5 +1,6 @@
 """Read and validate a complete Radarr and Sonarr library inventory."""
 
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -33,12 +34,23 @@ def _base_url(value: Any) -> str:
 
 def _get_list(client: httpx.Client, service: str, resource: str,
               params: dict[str, int] | None = None) -> list[dict[str, Any]]:
-    try:
-        response = client.get(resource, params=params)
-        response.raise_for_status()
-        payload = response.json()
-    except (httpx.HTTPError, ValueError):
-        raise InventoryError(f"{service} {resource} request failed or returned invalid JSON") from None
+    for attempt in range(1, 4):
+        try:
+            response = client.get(resource, params=params)
+            response.raise_for_status()
+            payload = response.json()
+            break
+        except httpx.TransportError:
+            if attempt == 3:
+                raise InventoryError(f"{service} {resource} request failed or returned invalid JSON") from None
+            time.sleep(0.5 * attempt)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {429, 500, 502, 503, 504} and attempt < 3:
+                time.sleep(0.5 * attempt)
+                continue
+            raise InventoryError(f"{service} {resource} request failed or returned invalid JSON") from None
+        except ValueError:
+            raise InventoryError(f"{service} {resource} request failed or returned invalid JSON") from None
     if not isinstance(payload, list) or any(not isinstance(item, dict) for item in payload):
         raise InventoryError(f"{service} {resource} response must be a list of objects")
     return payload

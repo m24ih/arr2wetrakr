@@ -200,3 +200,33 @@ def test_keeps_reported_file_state_with_stale_or_zero_file_id(settings):
     assert inventory.movies[0]["hasFile"] is True
     assert inventory.movies[0]["movieFileId"] is None
     assert inventory.movie_files == []
+
+
+def test_retries_transient_503_and_does_not_retry_401(settings, monkeypatch):
+    monkeypatch.setattr("arr2wetrakr.arr.time.sleep", lambda _: None)
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith("/movie"):
+            if calls.count("/root/api/v3/movie") == 1:
+                return httpx.Response(503)
+            return httpx.Response(200, json=[])
+        if request.url.path.endswith("/series"):
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"Unexpected request: {request.url.path}")
+
+    inventory = read_inventory(settings, transport=httpx.MockTransport(respond))
+    assert inventory.movies == []
+    assert calls.count("/root/api/v3/movie") == 2
+
+    unauthorized_calls = 0
+
+    def fail_401(request):
+        nonlocal unauthorized_calls
+        unauthorized_calls += 1
+        return httpx.Response(401)
+
+    with pytest.raises(InventoryError, match="Radarr movie request failed"):
+        read_inventory(settings, transport=httpx.MockTransport(fail_401))
+    assert unauthorized_calls == 1
