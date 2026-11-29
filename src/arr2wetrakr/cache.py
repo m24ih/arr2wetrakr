@@ -141,6 +141,18 @@ class CatalogCache:
         }
         self._dirty = True
 
+    def stats(self):
+        counts = {"total": len(self._entries), "ids": 0, "missing": 0, "show_episodes": 0}
+        for key, entry in self._entries.items():
+            value = entry.get("value")
+            if key.startswith("show_episodes:"):
+                counts["show_episodes"] += 1
+            elif value == "missing":
+                counts["missing"] += 1
+            else:
+                counts["ids"] += 1
+        return counts
+
     def save(self):
         if not self._dirty:
             return

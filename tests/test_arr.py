@@ -4,14 +4,14 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from arr2wetrakr.arr import InventoryError, read_inventory
+from arr2wetrakr.arr import InventoryError, check_arr_health, read_inventory
 from arr2wetrakr.config import Settings
 
 
 @pytest.fixture
 def settings():
     return Settings(
-        wetrakr_client_id="client", wetrakr_client_secret=SecretStr("secret"),
+        wetrakr_client_id="client",
         radarr_url="http://radarr.local:7878/root/", radarr_api_key=SecretStr("r-secret"),
         sonarr_url="http://sonarr.local:8989", sonarr_api_key=SecretStr("s-secret"),
     )
@@ -230,3 +230,63 @@ def test_retries_transient_503_and_does_not_retry_401(settings, monkeypatch):
     with pytest.raises(InventoryError, match="Radarr movie request failed"):
         read_inventory(settings, transport=httpx.MockTransport(fail_401))
     assert unauthorized_calls == 1
+
+
+def test_read_inventory_single_service():
+    radarr_only = Settings(
+        _env_file=None,
+        wetrakr_client_id="client",
+        radarr_url="http://radarr.local:7878",
+        radarr_api_key=SecretStr("r-secret"),
+    )
+
+    def respond_radarr(request):
+        assert request.url.netloc == b"radarr.local:7878"
+        if request.url.path.endswith("/movie"):
+            return httpx.Response(200, json=[{"id": 1, "monitored": True, "hasFile": False}])
+        raise AssertionError(f"Unexpected request: {request.url}")
+
+    inv = read_inventory(radarr_only, transport=httpx.MockTransport(respond_radarr))
+    assert len(inv.movies) == 1
+    assert inv.series == [] and inv.episodes == [] and inv.episode_files == []
+
+    sonarr_only = Settings(
+        _env_file=None,
+        wetrakr_client_id="client",
+        sonarr_url="http://sonarr.local:8989",
+        sonarr_api_key=SecretStr("s-secret"),
+    )
+
+    def respond_sonarr(request):
+        assert request.url.netloc == b"sonarr.local:8989"
+        if request.url.path.endswith("/series"):
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"Unexpected request: {request.url}")
+
+    inv2 = read_inventory(sonarr_only, transport=httpx.MockTransport(respond_sonarr))
+    assert inv2.movies == [] and inv2.movie_files == [] and inv2.series == []
+
+
+def test_check_arr_health():
+    sonarr_only = Settings(
+        _env_file=None,
+        wetrakr_client_id="client",
+        sonarr_url="http://sonarr.local:8989",
+        sonarr_api_key=SecretStr("s-secret"),
+    )
+
+    def respond(request):
+        assert request.url.path == "/api/v3/system/status"
+        return httpx.Response(200, json={"version": "4.0.9"})
+
+    health = check_arr_health(sonarr_only, transport=httpx.MockTransport(respond))
+    assert health["radarr"] == {"configured": False, "ok": False, "version": None, "error": None}
+    assert health["sonarr"] == {"configured": True, "ok": True, "version": "4.0.9", "error": None}
+
+    def fail(request):
+        return httpx.Response(503)
+
+    failed = check_arr_health(sonarr_only, transport=httpx.MockTransport(fail))
+    assert failed["sonarr"]["configured"] is True
+    assert failed["sonarr"]["ok"] is False
+    assert failed["sonarr"]["error"] is not None

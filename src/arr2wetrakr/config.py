@@ -3,8 +3,11 @@
 import os
 from pathlib import Path
 
-from pydantic import AnyHttpUrl, Field, SecretStr
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Populated at Docker/CI build time when distributing preconfigured images.
+DEFAULT_WETRAKR_CLIENT_ID: str | None = None
 
 
 class Settings(BaseSettings):
@@ -14,13 +17,62 @@ class Settings(BaseSettings):
         env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
     )
 
-    wetrakr_client_id: str = Field(min_length=1)
-    wetrakr_client_secret: SecretStr = Field(min_length=1)
+    wetrakr_client_id: str | None = Field(default=None)
     wetrakr_redirect_uri: str = Field(default="urn:ietf:wg:oauth:2.0:oob", min_length=1)
-    radarr_url: AnyHttpUrl
-    radarr_api_key: SecretStr = Field(min_length=1)
-    sonarr_url: AnyHttpUrl
-    sonarr_api_key: SecretStr = Field(min_length=1)
+    radarr_url: AnyHttpUrl | None = None
+    radarr_api_key: SecretStr | None = None
+    sonarr_url: AnyHttpUrl | None = None
+    sonarr_api_key: SecretStr | None = None
 
-    token_path: Path = Field(default_factory=lambda: Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "arr2wetrakr" / "tokens.json")
+    token_path: Path = Field(
+        default_factory=lambda: (
+            Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+            / "arr2wetrakr"
+            / "tokens.json"
+        )
+    )
     digital_source: str | None = None
+
+    @field_validator(
+        "wetrakr_client_id",
+        "radarr_url",
+        "radarr_api_key",
+        "sonarr_url",
+        "sonarr_api_key",
+        "digital_source",
+        mode="before",
+    )
+    @classmethod
+    def _empty_str_to_none(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _validate_services(self):
+        client_id = (self.wetrakr_client_id or DEFAULT_WETRAKR_CLIENT_ID or "").strip()
+        if not client_id:
+            raise ValueError("wetrakr_client_id is required")
+        self.wetrakr_client_id = client_id
+
+        radarr_key = self.radarr_api_key.get_secret_value().strip() if self.radarr_api_key else ""
+        if bool(self.radarr_url) != bool(radarr_key):
+            raise ValueError("Both radarr_url and radarr_api_key must be set together")
+
+        sonarr_key = self.sonarr_api_key.get_secret_value().strip() if self.sonarr_api_key else ""
+        if bool(self.sonarr_url) != bool(sonarr_key):
+            raise ValueError("Both sonarr_url and sonarr_api_key must be set together")
+
+        if not self.has_radarr and not self.has_sonarr:
+            raise ValueError("At least one of Radarr or Sonarr must be configured")
+        return self
+
+    @property
+    def has_radarr(self) -> bool:
+        """Return True when Radarr URL and API key are both configured."""
+        return bool(self.radarr_url and self.radarr_api_key and self.radarr_api_key.get_secret_value().strip())
+
+    @property
+    def has_sonarr(self) -> bool:
+        """Return True when Sonarr URL and API key are both configured."""
+        return bool(self.sonarr_url and self.sonarr_api_key and self.sonarr_api_key.get_secret_value().strip())

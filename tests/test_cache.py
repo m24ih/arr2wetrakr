@@ -123,3 +123,12 @@ def test_cache_show_episodes_ttl_and_persistence(tmp_path):
 
     expired = CatalogCache(token_path, now=lambda: clock[0] + MISSING_TTL)
     assert expired.get_show_episodes(1392626) == (False, None)
+
+
+def test_cache_stats(tmp_path):
+    cache = CatalogCache(tmp_path / "tokens.json", now=lambda: 100.0)
+    assert cache.stats() == {"total": 0, "ids": 0, "missing": 0, "show_episodes": 0}
+    cache.set("movies", "tmdb", "1", 10)
+    cache.set("movies", "tmdb", "2", "missing")
+    cache.set_show_episodes(5, {(1, 1)})
+    assert cache.stats() == {"total": 3, "ids": 1, "missing": 1, "show_episodes": 1}

@@ -11,10 +11,10 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from arr2wetrakr.arr import InventoryError, read_inventory
+from arr2wetrakr.arr import InventoryError, check_arr_health, read_inventory
 from arr2wetrakr.cache import CatalogCache
 from arr2wetrakr.config import Settings
-from arr2wetrakr.journal import Recorder, undo
+from arr2wetrakr.journal import Recorder, list_runs, undo
 from arr2wetrakr.planner import plan_sync
 from arr2wetrakr.wetrakr import WeTrakr, WeTrakrError
 
@@ -151,6 +151,42 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
                 resolved.add(cache[key])
         return next(iter(resolved)) if not failed and len(resolved) == 1 else None
 
+    details = getattr(plan, "details", None)
+    if not isinstance(details, dict):
+        details = {"planned": [], "skipped": [], "skip_reasons": {}}
+    skip_reasons = dict(details.get("skip_reasons") or {})
+    skipped_items = list(details.get("skipped") or [])
+    planned_items = list(details.get("planned") or [])
+    planned_lookup = {}
+    for entry in planned_items:
+        key = (entry.get("target"), entry.get("kind"), entry.get("copy_key") or tuple(sorted((entry.get("ids") or {}).items())))
+        planned_lookup[key] = entry
+
+    def record_canonical_skip(reason, *, kind, ids=None, count=1, season=None, episode=None, title=None, year=None):
+        skip_reasons[reason] = skip_reasons.get(reason, 0) + count
+        item = {"reason": reason, "kind": kind}
+        if title:
+            item["title"] = title
+        if year is not None:
+            item["year"] = year
+        if ids:
+            item["ids"] = ids
+        if season is not None:
+            item["season"] = season
+        if episode is not None:
+            item["episode"] = episode
+        if count > 1:
+            item["count"] = count
+        skipped_items.append(item)
+
+    def find_meta(target, kind, row):
+        lookup_key = (target, kind[:-1], row.get("copy_key") or tuple(sorted(_ids(row).items())))
+        entry = planned_lookup.get(lookup_key)
+        if not entry:
+            return (None, None)
+        return (entry.get("title"), entry.get("year"))
+
+    surviving_planned = []
     skipped = {"tracking": 0, "library_movies": 0, "library_episodes": 0}
     for kind in ("movies", "shows"):
         protected = {row["id"] for row in tracking[kind]}
@@ -159,9 +195,15 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
             canonical = resolve(row, kind)
             if canonical is None or canonical in protected:
                 skipped["tracking"] += 1
+                reason = "not_in_catalog" if canonical is None else "already_tracked"
+                title, year = find_meta("tracking", kind, row)
+                record_canonical_skip(reason, kind=f"tracking_{kind[:-1]}", ids=_ids(row), title=title, year=year)
                 continue
             protected.add(canonical)
             selected.append({"id": canonical, "status": row["status"]})
+            lookup_key = ("tracking", kind[:-1], tuple(sorted(_ids(row).items())))
+            if lookup_key in planned_lookup:
+                surviving_planned.append(planned_lookup[lookup_key])
         plan.tracking[kind] = selected
         plan.counts["tracking_" + kind] = len(selected)
 
@@ -176,9 +218,15 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
         canonical = resolve(row, "movies")
         if canonical is None or canonical in protected:
             skipped["library_movies"] += 1
+            reason = "not_in_catalog" if canonical is None else "already_owned"
+            title, year = find_meta("library", "movies", row)
+            record_canonical_skip(reason, kind="movie", ids=_ids(row), title=title, year=year)
             continue
         protected.add(canonical)
         selected.append({**row, "id": canonical})
+        lookup_key = ("library", "movie", row.get("copy_key") or tuple(sorted(_ids(row).items())))
+        if lookup_key in planned_lookup:
+            surviving_planned.append(planned_lookup[lookup_key])
     plan.library["movies"] = selected
     plan.counts["library_movies"] = len(selected)
 
@@ -245,6 +293,7 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
     for row in plan.library["shows"]:
         canonical = resolve(row, "shows")
         count = sum(len(season["episodes"]) for season in row["seasons"])
+        title, year = find_meta("library", "shows", row)
         existing_key = copy_keys.get(row.get("copy_key"), [])
         managed_owned = (
             bool(existing_key)
@@ -253,6 +302,8 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
         )
         if canonical is None or (existing_key and not managed_owned):
             skipped["library_episodes"] += count
+            reason = "not_in_catalog" if canonical is None else "unmanaged_copy_key"
+            record_canonical_skip(reason, kind="show", ids=_ids(row), count=count, title=title, year=year)
             continue
         valid_eps = show_episodes(canonical)
         seasons = []
@@ -260,8 +311,12 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
             remaining = []
             for episode in season["episodes"]:
                 identity = (canonical, season["number"], episode["number"])
-                if identity in owned or (valid_eps is not None and (season["number"], episode["number"]) not in valid_eps):
+                if identity in owned:
                     skipped["library_episodes"] += 1
+                    record_canonical_skip("already_owned", kind="episode", ids=_ids(row), season=season["number"], episode=episode["number"], title=title, year=year)
+                elif valid_eps is not None and (season["number"], episode["number"]) not in valid_eps:
+                    skipped["library_episodes"] += 1
+                    record_canonical_skip("missing_in_catalog", kind="episode", ids=_ids(row), season=season["number"], episode=episode["number"], title=title, year=year)
                 else:
                     remaining.append(episode)
                     owned.add(identity)
@@ -272,13 +327,23 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
                 selected_shows.append({"id": canonical, "copy_key": row["copy_key"], "seasons": seasons})
             else:
                 selected_shows.append({**row, "id": canonical, "seasons": seasons})
+            lookup_key = ("library", "show", row.get("copy_key") or tuple(sorted(_ids(row).items())))
+            if lookup_key in planned_lookup:
+                updated_entry = dict(planned_lookup[lookup_key])
+                updated_entry["episodes"] = sum(len(s["episodes"]) for s in seasons)
+                surviving_planned.append(updated_entry)
     plan.library["shows"] = selected_shows
     plan.counts["library_show_copies"] = len(selected_shows)
     plan.counts["library_episodes"] = sum(len(season["episodes"]) for row in selected_shows for season in row["seasons"])
+    plan.details = {
+        "planned": surviving_planned,
+        "skipped": skipped_items,
+        "skip_reasons": skip_reasons,
+    }
     return skipped
 
 
-def _sync(client, settings, apply=False, limit=None, recorder=None, refresh_cache=False):
+def _sync(client, settings, apply=False, limit=None, recorder=None, refresh_cache=False, verbose=False):
     inventory = read_inventory(settings)
     existing = {kind: list(client.pages("/sync/library/" + kind, {"ownership": "all", "extended": "metadata", "limit": 100})) for kind in ("movies", "shows")}
     owned_movies = list(client.pages("/sync/library/movies", {"ownership": "owned", "extended": "metadata", "limit": 100}))
@@ -305,7 +370,22 @@ def _sync(client, settings, apply=False, limit=None, recorder=None, refresh_cach
     finally:
         if catalog_cache is not None:
             catalog_cache.save()
-    summary = {"mode": "apply" if apply else "dry-run", "planned": plan.counts, "notes": len(plan.notes), "requests": 0, "partial_failure": False, "skipped": skipped, "cache": cache_stats}
+    details = getattr(plan, "details", None) or {"planned": [], "skipped": [], "skip_reasons": {}}
+    summary = {
+        "mode": "apply" if apply else "dry-run",
+        "planned": plan.counts,
+        "notes": len(plan.notes),
+        "requests": 0,
+        "partial_failure": False,
+        "skipped": skipped,
+        "skip_reasons": details.get("skip_reasons", {}),
+        "cache": cache_stats,
+    }
+    if verbose:
+        summary["details"] = {
+            "planned": details.get("planned", []),
+            "skipped": details.get("skipped", []),
+        }
     new_titles = _new_titles(plan, existing)
     usage = client.get("/account/plan-usage") if any(plan.library.values()) or any(plan.tracking.values()) else {}
     features = usage.get("features", []) if isinstance(usage, dict) else []
@@ -388,43 +468,214 @@ def _sync(client, settings, apply=False, limit=None, recorder=None, refresh_cach
     return summary
 
 
+def _format_kv(mapping):
+    if not mapping:
+        return "none"
+    return ", ".join(f"{k}={mapping[k]}" for k in sorted(mapping))
+
+
+def _format_item_label(item):
+    title = item.get("title") or "Unknown"
+    year = item.get("year")
+    label = f"{title} ({year})" if year else str(title)
+    if "season" in item and "episode" in item:
+        label += f" S{item['season']:02d}E{item['episode']:02d}"
+    elif "episodes" in item:
+        label += f" ({item['episodes']} ep)"
+    elif item.get("count", 1) > 1:
+        label += f" ({item['count']} items)"
+    ids = item.get("ids") or {}
+    if ids:
+        id_str = ", ".join(f"{k}:{ids[k]}" for k in sorted(ids))
+        label += f" [{id_str}]"
+    return label
+
+
+def _print_sync_summary(result, *, verbose=False):
+    lines = [
+        f"Mode: {result['mode']}",
+        f"Planned: {_format_kv(result['planned'])}",
+    ]
+    skip_line = f"Skipped: {_format_kv(result['skipped'])}"
+    if result.get("skip_reasons"):
+        skip_line += f" ({_format_kv(result['skip_reasons'])})"
+    lines.append(skip_line)
+    quota = result.get("quota") or {}
+    quota_str = f"new_titles={quota.get('new_titles', 0)}"
+    if "used" in quota and "limit" in quota:
+        quota_str += f" (used={quota['used']}/{quota['limit']})"
+    lines.append(f"Quota: {quota_str}")
+    lines.append(f"Cache: {_format_kv(result.get('cache') or {})}")
+    if result.get("requests") or result.get("partial_failure") or result.get("journal_incomplete"):
+        lines.append(
+            f"Requests: {result['requests']} | partial_failure={result['partial_failure']} | journal_incomplete={result.get('journal_incomplete', False)}"
+        )
+    if result.get("run_id"):
+        lines.append(f"Run ID: {result['run_id']}")
+    if verbose and "details" in result:
+        planned = result["details"].get("planned") or []
+        skipped = result["details"].get("skipped") or []
+        lines.append(f"Planned items ({len(planned)}):")
+        for item in planned:
+            lines.append(f"  + [{item.get('target')}/{item.get('kind')}] {_format_item_label(item)}")
+        lines.append(f"Skipped items ({len(skipped)}):")
+        for item in skipped:
+            lines.append(f"  - [{item.get('reason')}] {_format_item_label(item)}")
+    print("\n".join(lines))
+
+
+def _collect_status(client, settings):
+    arr_health = check_arr_health(settings)
+    cache_stats = CatalogCache(settings.token_path).stats()
+    runs = list_runs(settings.token_path)
+    latest_run = runs[0] if runs else None
+    if not client.token:
+        wetrakr_status = {
+            "logged_in": False,
+            "ok": False,
+            "account": None,
+            "quota": None,
+            "error": "Not logged in",
+        }
+    else:
+        try:
+            account = client.get("/account/settings")
+            usage = client.get("/account/plan-usage")
+            features = usage.get("features", []) if isinstance(usage, dict) else []
+            quotas = [f for f in features if isinstance(f, dict) and f.get("key") == "library_titles"]
+            quota_info = None
+            if len(quotas) == 1:
+                quota_info = {
+                    k: quotas[0].get(k)
+                    for k in ("used", "limit")
+                    if type(quotas[0].get(k)) is int
+                }
+            wetrakr_status = {
+                "logged_in": True,
+                "ok": True,
+                "account": {
+                    "id": account.get("id") if isinstance(account, dict) else None,
+                    "username": account.get("username") if isinstance(account, dict) else None,
+                },
+                "quota": quota_info,
+                "error": None,
+            }
+        except WeTrakrError as exc:
+            wetrakr_status = {
+                "logged_in": True,
+                "ok": False,
+                "account": None,
+                "quota": None,
+                "error": str(exc),
+            }
+    return {
+        "arr": arr_health,
+        "wetrakr": wetrakr_status,
+        "cache": cache_stats,
+        "latest_run": latest_run,
+    }
+
+
+def _print_status(status):
+    for name in ("radarr", "sonarr"):
+        svc = status["arr"][name]
+        if not svc["configured"]:
+            print(f"{name.capitalize()}: not configured")
+        elif svc["ok"]:
+            ver = f" v{svc['version']}" if svc.get("version") else ""
+            print(f"{name.capitalize()}: ok{ver}")
+        else:
+            print(f"{name.capitalize()}: error ({svc.get('error')})")
+    wt = status["wetrakr"]
+    if not wt["logged_in"]:
+        print("WeTrakr: not logged in")
+    elif wt["ok"]:
+        acct = wt.get("account") or {}
+        who = acct.get("username") or acct.get("id") or "connected"
+        quota = wt.get("quota") or {}
+        qstr = f" | library_titles={quota['used']}/{quota['limit']}" if "used" in quota and "limit" in quota else ""
+        print(f"WeTrakr: ok ({who}){qstr}")
+    else:
+        print(f"WeTrakr: error ({wt.get('error')})")
+    print(f"Cache: {_format_kv(status['cache'])}")
+    latest = status.get("latest_run")
+    if latest:
+        print(
+            f"Latest run: {latest['run_id']} | status={latest['status']} | created={latest['created_at']} | actions={latest['total_actions']} (ready={latest['ready']}, undone={latest['undone']})"
+        )
+    else:
+        print("Latest run: none")
+
+
+def _print_runs(runs):
+    if not runs:
+        print("No recorded sync runs found.")
+        return
+    for run in runs:
+        print(
+            f"{run['run_id']}  {run['created_at']}  status={run['status']}  actions={run['total_actions']} (ready={run['ready']}, undone={run['undone']}, pending={run['pending']})"
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sync Sonarr and Radarr to WeTrakr.")
     parser.add_argument("--version", action="version", version=version("arr2wetrakr"))
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("check-config", help="Validate configuration without connecting.")
     subparsers.add_parser("login", help="Authorize this device with WeTrakr.")
+    status_parser = subparsers.add_parser("status", help="Show Arr connectivity, WeTrakr auth/quota, cache, and latest run.")
+    status_parser.add_argument("--json", action="store_true", help="Print machine-readable status.")
+    runs_parser = subparsers.add_parser("runs", help="List recorded sync runs from the local journal.")
+    runs_parser.add_argument("--json", action="store_true", help="Print machine-readable run list.")
+    runs_parser.add_argument("--limit", type=int, help="Maximum number of runs to display.")
     sync = subparsers.add_parser("sync", help="Preview or apply the synchronization.")
     sync.add_argument("--apply", action="store_true", help="Write the planned changes.")
     sync.add_argument("--limit", type=int, help="Maximum number of write requests for a pilot run.")
     sync.add_argument("--json", action="store_true", help="Print a machine-readable summary.")
     sync.add_argument("--refresh-cache", action="store_true", help="Ignore cached catalog ID mappings and refresh them.")
+    sync.add_argument("-v", "--verbose", action="store_true", help="Show planned and skipped items with reasons.")
     undo_parser = subparsers.add_parser("undo", help="Preview or undo a recorded sync run.")
     undo_parser.add_argument("run_id")
     undo_parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
-    if args.command == "sync" and args.limit is not None and args.limit < 1:
+    if args.command in ("sync", "runs") and args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     try:
         settings = Settings()
         if args.command == "check-config":
             print("Configuration is valid.")
             return 0
+        if args.command == "runs":
+            runs = list_runs(settings.token_path)
+            if args.limit is not None:
+                runs = runs[: args.limit]
+            if args.json:
+                print(json.dumps({"runs": runs}, sort_keys=True))
+            else:
+                _print_runs(runs)
+            return 0
         with _lock(settings.token_path), WeTrakr(settings, settings.token_path) as client:
             if args.command == "login":
                 client.login(lambda url, code: print(f"Open {url} and enter code {code}", flush=True))
                 print("Login complete.")
+                return 0
+            if args.command == "status":
+                status = _collect_status(client, settings)
+                if args.json:
+                    print(json.dumps(status, sort_keys=True))
+                else:
+                    _print_status(status)
                 return 0
             if args.command == "undo":
                 result = undo(client, settings.token_path, args.run_id, args.apply)
                 print(json.dumps(result, sort_keys=True))
                 return 0
             recorder = Recorder(client, settings.token_path) if args.apply else None
-            result = _sync(client, settings, args.apply, args.limit, recorder, refresh_cache=args.refresh_cache)
+            result = _sync(client, settings, args.apply, args.limit, recorder, refresh_cache=args.refresh_cache, verbose=args.verbose)
         if args.json:
             print(json.dumps(result, sort_keys=True))
         else:
-            print(f"{result['mode']}: {json.dumps(result['planned'], sort_keys=True)}; requests={result['requests']}; partial_failure={result['partial_failure']}; notes={result['notes']}; quota={json.dumps(result['quota'], sort_keys=True)}; skipped={json.dumps(result['skipped'], sort_keys=True)}; cache={json.dumps(result['cache'], sort_keys=True)}; journal_incomplete={result.get('journal_incomplete', False)}")
+            _print_sync_summary(result, verbose=args.verbose)
         return int(result["partial_failure"])
     except ValidationError:
         parser.exit(1, "Invalid configuration. Check required settings.\n")

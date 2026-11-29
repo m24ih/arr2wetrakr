@@ -250,3 +250,30 @@ def test_restored_copy_with_updated_result_is_verified_and_undone(tmp_path):
     recorder.finish(True)
     assert undo(client, tmp_path / 'token', recorder.run_id, True)['undone'] == 1
     assert client.deleted == 1
+
+
+def test_list_runs_returns_newest_first_and_handles_missing_dir(tmp_path):
+    from arr2wetrakr.journal import list_runs
+
+    token_path = tmp_path / 'token'
+    assert list_runs(token_path) == []
+
+    client = Client()
+    r1 = Recorder(client, token_path)
+    entries = r1.before('library', {'movies': [{'id': 3, 'copy_key': 'arr2wetrakr:x', 'new_copy': True}]})
+    client.copy = new_copy()
+    r1.after(entries, {'copies': [{'id': 4, 'target': 'movie', 'media_id': 3, 'result': 'added'}]}, True)
+    r1.data['created_at'] = '2026-11-28T10:00:00+00:00'
+    r1.finish(True)
+
+    r2 = Recorder(client, token_path)
+    r2.data['created_at'] = '2026-11-29T10:00:00+00:00'
+    r2.save()
+    r2.finish(False)
+
+    runs = list_runs(token_path)
+    assert [r['run_id'] for r in runs] == [r2.run_id, r1.run_id]
+    assert runs[0]['status'] == 'partial'
+    assert runs[1]['status'] == 'success'
+    assert runs[1]['ready'] == 1
+    assert runs[1]['finished_at'] is not None

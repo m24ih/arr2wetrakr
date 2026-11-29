@@ -328,3 +328,84 @@ def test_filters_episodes_missing_from_wetrakr_catalog(tmp_path):
     skipped = cli._canonical_filter(ShowCatalogClient(), plan, {"movies": [], "shows": []}, [], [], [])
     assert skipped["library_episodes"] == 2
     assert plan.library["shows"] == [{"ids": {"tvdb": 7}, "id": 7, "copy_key": "arr2wetrakr:show:tvdb:7:abc", "new_copy": True, "seasons": [{"number": 6, "episodes": [{"number": 2}]}]}]
+    assert plan.details["skip_reasons"]["missing_in_catalog"] == 2
+
+
+def test_sync_verbose_details_and_human_output(monkeypatch, capsys):
+    from arr2wetrakr.arr import Inventory
+
+    inventory = Inventory(
+        movies=[
+            {"id": 1, "title": "Matrix", "year": 1999, "tmdbId": 603, "monitored": True, "hasFile": True, "movieFileId": 10},
+            {"id": 2, "title": "Unknown", "year": 2020, "tmdbId": 404, "monitored": True, "hasFile": True, "movieFileId": 11},
+        ],
+        series=[],
+        episodes=[],
+        movie_files=[{"id": 10, "movieId": 1}, {"id": 11, "movieId": 2}],
+        episode_files=[],
+    )
+    monkeypatch.setattr(cli, "read_inventory", lambda settings: inventory)
+
+    class VerboseClient(Client):
+        def get(self, path, params=None):
+            if path == "/media/external/tmdb/404":
+                raise cli.WeTrakrError("missing", 404)
+            return super().get(path, params)
+
+    settings = SimpleNamespace(digital_source=None)
+    result = cli._sync(VerboseClient(), settings, verbose=True)
+    assert result["skip_reasons"] == {"not_in_catalog": 1}
+    assert len(result["details"]["planned"]) == 1
+    assert result["details"]["planned"][0]["title"] == "Matrix"
+    assert result["details"]["skipped"][0]["reason"] == "not_in_catalog"
+
+    cli._print_sync_summary(result, verbose=True)
+    out = capsys.readouterr().out
+    assert "Mode: dry-run" in out
+    assert "Matrix (1999)" in out
+    assert "[not_in_catalog] Unknown (2020)" in out
+
+
+def test_status_and_runs_commands(monkeypatch, tmp_path, capsys):
+    token_path = tmp_path / "tokens.json"
+    monkeypatch.setenv("WETRAKR_CLIENT_ID", "client")
+    monkeypatch.setenv("RADARR_URL", "http://radarr.local:7878")
+    monkeypatch.setenv("RADARR_API_KEY", "r-key")
+    monkeypatch.setenv("SONARR_URL", "")
+    monkeypatch.setenv("SONARR_API_KEY", "")
+    monkeypatch.setenv("TOKEN_PATH", str(token_path))
+
+    monkeypatch.setattr(cli, "check_arr_health", lambda settings: {
+        "radarr": {"configured": True, "ok": True, "version": "5.10", "error": None},
+        "sonarr": {"configured": False, "ok": False, "version": None, "error": None},
+    })
+
+    class StatusWeTrakr:
+        def __init__(self, settings, path):
+            self.token = {"access_token": "tok", "refresh_token": "ref"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, path, params=None):
+            if path == "/account/settings":
+                return {"id": 42, "username": "MelihAK"}
+            if path == "/account/plan-usage":
+                return {"features": [{"key": "library_titles", "used": 10, "limit": 500}]}
+            raise AssertionError(path)
+
+    monkeypatch.setattr(cli, "WeTrakr", StatusWeTrakr)
+    monkeypatch.setattr(sys := __import__("sys"), "argv", ["arr2wetrakr", "status"])
+    assert cli.main() == 0
+    out = capsys.readouterr().out
+    assert "Radarr: ok v5.10" in out
+    assert "Sonarr: not configured" in out
+    assert "WeTrakr: ok (MelihAK) | library_titles=10/500" in out
+
+    monkeypatch.setattr(sys, "argv", ["arr2wetrakr", "runs", "--json"])
+    assert cli.main() == 0
+    import json
+    assert json.loads(capsys.readouterr().out) == {"runs": []}

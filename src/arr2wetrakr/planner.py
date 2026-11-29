@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -12,6 +12,7 @@ class SyncPlan:
     tracking: dict
     counts: dict
     notes: list[str]
+    details: dict = field(default_factory=lambda: {"planned": [], "skipped": [], "skip_reasons": {}})
 
 
 def _ids(row):
@@ -179,6 +180,38 @@ def plan_sync(
         "Catalog identity and episode numbering require verification before writing.",
         "Existing owned episodes are retained when metadata changes; copies are not updated or removed.",
     ]
+    details = {"planned": [], "skipped": [], "skip_reasons": {}}
+
+    def add_skip(reason, *, kind, title=None, year=None, ids=None, count=1, season=None, episode=None):
+        details["skip_reasons"][reason] = details["skip_reasons"].get(reason, 0) + count
+        entry = {"reason": reason, "kind": kind}
+        if title:
+            entry["title"] = title
+        if year is not None:
+            entry["year"] = year
+        if ids:
+            entry["ids"] = ids
+        if season is not None:
+            entry["season"] = season
+        if episode is not None:
+            entry["episode"] = episode
+        if count > 1:
+            entry["count"] = count
+        details["skipped"].append(entry)
+
+    def add_planned(target, kind, *, title=None, year=None, ids=None, copy_key=None, episodes=None):
+        entry = {"target": target, "kind": kind}
+        if title:
+            entry["title"] = title
+        if year is not None:
+            entry["year"] = year
+        if ids:
+            entry["ids"] = ids
+        if copy_key:
+            entry["copy_key"] = copy_key
+        if episodes is not None:
+            entry["episodes"] = episodes
+        details["planned"].append(entry)
 
     def copy_keys(rows):
         keys = {}
@@ -209,8 +242,11 @@ def plan_sync(
 
     for movie in inventory.movies:
         ids = _ids(movie)
+        title = movie.get("title")
+        year = movie.get("year")
         if not ids or safe(ids, [m for m in inventory.movies if m is not movie]) != []:
             notes.append("Movie has missing or ambiguous external IDs; skipped.")
+            add_skip("missing_or_ambiguous_id", kind="movie", title=title, year=year, ids=ids)
             continue
         existing = safe(ids, library_movies)
         tracked = safe(ids, tracking_movies)
@@ -222,13 +258,16 @@ def plan_sync(
                 notes.append(
                     "Existing movie copy key retained; ownership changes require review."
                 )
+                add_skip("copy_key_conflict", kind="movie", title=title, year=year, ids=ids)
             else:
                 library["movies"].append(_copy(ids, key, metadata, digital_source))
+                add_planned("library", "movie", title=title, year=year, ids=ids, copy_key=key)
         elif file and existing:
             # Never mutate any existing copy without knowing its full collector state.
             notes.append(
                 "Existing owned movie retained; metadata updates require review."
             )
+            add_skip("already_owned", kind="movie", title=title, year=year, ids=ids)
         if (
             not file
             and not movie.get("hasFile")
@@ -236,11 +275,15 @@ def plan_sync(
             and tracked == []
         ):
             tracking["movies"].append({"ids": ids, "status": "planning"})
+            add_planned("tracking", "movie", title=title, year=year, ids=ids)
 
     for show in inventory.series:
         ids = _ids(show)
+        title = show.get("title")
+        year = show.get("year")
         if not ids or safe(ids, [s for s in inventory.series if s is not show]) != []:
             notes.append("Show has missing or ambiguous external IDs; skipped.")
+            add_skip("missing_or_ambiguous_id", kind="show", title=title, year=year, ids=ids)
             continue
         episodes = [
             e for e in inventory.episodes if e.get("seriesId") == show.get("id")
@@ -257,6 +300,7 @@ def plan_sync(
             for r in library_episodes
         ):
             notes.append("Ambiguous show IDs in library; show skipped.")
+            add_skip("ambiguous_library_id", kind="show", title=title, year=year, ids=ids)
             continue
         tracked = safe(ids, tracking_shows)
         if (
@@ -270,6 +314,7 @@ def plan_sync(
             )
         ):
             tracking["shows"].append({"ids": ids, "status": "planning"})
+            add_planned("tracking", "show", title=title, year=year, ids=ids)
         groups = {}
         for episode in episodes:
             file = episode_files.get(episode.get("episodeFileId"))
@@ -278,6 +323,7 @@ def plan_sync(
                 continue
             existing = []
             episode_tvdb = _ids(episode).get("tvdb")
+            conflict = False
             for row in target_rows:
                 target = row.get("episode") or row
                 target_tvdb = _ids(target).get("tvdb")
@@ -295,10 +341,20 @@ def plan_sync(
                     notes.append(
                         "Episode TVDB ID and numbering conflict; episode skipped."
                     )
+                    conflict = True
                     existing.append(row)
                 elif same_id or same_number:
                     existing.append(row)
             if existing:
+                add_skip(
+                    "episode_id_conflict" if conflict else "already_owned",
+                    kind="episode",
+                    title=title,
+                    year=year,
+                    ids=ids,
+                    season=season,
+                    episode=number,
+                )
                 continue
             metadata = _metadata(file)
             signature = json.dumps(metadata, sort_keys=True)
@@ -309,6 +365,14 @@ def plan_sync(
             if key in episode_keys and episode_keys[key] != {"owned"}:
                 notes.append(
                     "Existing show copy key retained; ownership changes require review."
+                )
+                add_skip(
+                    "copy_key_conflict",
+                    kind="show",
+                    title=title,
+                    year=year,
+                    ids=ids,
+                    count=len(numbers),
                 )
                 continue
             if key in episode_keys:
@@ -326,6 +390,15 @@ def plan_sync(
                 for season in sorted({s for s, _ in numbers})
             ]
             library["shows"].append(item)
+            add_planned(
+                "library",
+                "show",
+                title=title,
+                year=year,
+                ids=ids,
+                copy_key=key,
+                episodes=len(numbers),
+            )
     counts = {
         "library_movies": len(library["movies"]),
         "library_show_copies": len(library["shows"]),
@@ -335,4 +408,4 @@ def plan_sync(
         "tracking_movies": len(tracking["movies"]),
         "tracking_shows": len(tracking["shows"]),
     }
-    return SyncPlan(library, tracking, counts, notes)
+    return SyncPlan(library, tracking, counts, notes, details)

@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import uuid
+from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
 
@@ -118,12 +119,23 @@ def _valid_copy(copy, kind, media_id, copy_id):
     return isinstance(stamp, str) and bool(stamp)
 
 
+def _utc_now():
+    return datetime.now(UTC).isoformat(timespec='seconds')
+
+
 class Recorder:
     def __init__(self, client, token_path):
         self.client = client
         self.run_id = uuid.uuid4().hex
         self.path = _path(token_path, self.run_id)
-        self.data = {'version': 1, 'account_id': _account(client), 'run_id': self.run_id, 'status': 'running', 'actions': []}
+        self.data = {
+            'version': 1,
+            'account_id': _account(client),
+            'run_id': self.run_id,
+            'created_at': _utc_now(),
+            'status': 'running',
+            'actions': [],
+        }
 
     def save(self):
         _write(self.path, self.data)
@@ -244,7 +256,46 @@ class Recorder:
     def finish(self, success):
         if self.data['actions'] or self.path.exists():
             self.data['status'] = 'success' if success else 'partial'
+            self.data['finished_at'] = _utc_now()
             self.save()
+
+
+def list_runs(token_path):
+    """Return recorded sync runs sorted newest-first without raising on missing storage."""
+    runs_dir = Path(str(token_path) + '.runs')
+    if not runs_dir.is_dir():
+        return []
+    items = []
+    for path in runs_dir.glob('*.json'):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            mtime = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec='seconds')
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('run_id'), str):
+            continue
+        actions = data.get('actions') if isinstance(data.get('actions'), list) else []
+        counts = {'ready': 0, 'undone': 0, 'pending': 0, 'merged': 0}
+        for action in actions:
+            state = action.get('state') if isinstance(action, dict) else None
+            if state in counts:
+                counts[state] += 1
+            elif state == 'undo_pending':
+                counts['pending'] += 1
+        created_at = data.get('created_at')
+        if not isinstance(created_at, str) or not created_at:
+            created_at = mtime
+        items.append({
+            'run_id': data['run_id'],
+            'created_at': created_at,
+            'finished_at': data.get('finished_at') if isinstance(data.get('finished_at'), str) else None,
+            'status': data.get('status') if isinstance(data.get('status'), str) else 'unknown',
+            'account_id': data.get('account_id') if type(data.get('account_id')) is int else None,
+            'total_actions': len(actions),
+            **counts,
+        })
+    items.sort(key=lambda item: (item['created_at'], item['run_id']), reverse=True)
+    return items
 
 
 @_response_guard
