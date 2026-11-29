@@ -152,3 +152,79 @@ def test_malformed_api_response_is_sanitized_and_remains_pending(tmp_path):
     with pytest.raises(WeTrakrError, match='Invalid API response'):
         recorder.after(entries, {'added': []}, True)
     assert entries[0]['state'] == 'pending'
+
+
+def test_existing_copy_incremental_episodes_undo_via_put(tmp_path):
+    class ExistingShowClient(Client):
+        def __init__(self):
+            super().__init__()
+            self.copy = {'id': 4, 'target': 'show', 'media_id': 3, 'ownership': 'owned', 'copy_key': 'arr2wetrakr:x', 'updated_at': 'v1'}
+            self.episodes = [(1, 1)]
+            self.puts = []
+
+        def get(self, path):
+            if path.startswith('/sync/library/shows/'):
+                return {'id': 3, 'library': {'copies': [deepcopy(self.copy)]}}
+            return super().get(path)
+
+        def pages(self, path, params):
+            if path == '/sync/library/episodes':
+                return iter([{'episode': {'season_number': s, 'number': n}, 'library': {'copy_id': 4}} for s, n in self.episodes])
+            return super().pages(path, params)
+
+        def put(self, path, payload):
+            self.puts.append((path, deepcopy(payload)))
+            to_remove = {(e['season'], e['number']) for e in payload.get('episodes_remove', [])}
+            self.episodes = [ep for ep in self.episodes if ep not in to_remove]
+            return {'id': 4}
+
+    client = ExistingShowClient()
+    recorder = Recorder(client, tmp_path / 'token')
+    entries = recorder.before('library', {'shows': [{'id': 3, 'copy_key': 'arr2wetrakr:x', 'new_copy': False, 'seasons': [{'number': 1, 'episodes': [{'number': 2}, {'number': 3}]}]}]})
+    client.copy['updated_at'] = 'v2'
+    client.episodes.extend([(1, 2), (1, 3)])
+    assert recorder.after(entries, {'copies': [{'id': 4, 'target': 'show', 'media_id': 3, 'result': 'added_items'}]}, True)
+    recorder.finish(True)
+    res = undo(client, tmp_path / 'token', recorder.run_id, True)
+    assert res['undone'] == 1
+    assert client.puts == [('/sync/library/copies/4', {'episodes_remove': [{'season': 1, 'number': 2}, {'season': 1, 'number': 3}]})]
+    assert client.episodes == [(1, 1)]
+
+
+def test_nested_tracking_and_episode_library_fallback(tmp_path):
+    class NestedClient(Client):
+        def __init__(self):
+            super().__init__()
+            self.copy = {'id': 4, 'target': 'show', 'media_id': 3, 'ownership': 'owned', 'copy_key': 'arr2wetrakr:x', 'updated_at': 'v1'}
+            self.episodes = [(1, 1)]
+
+        def get(self, path):
+            if path.startswith('/sync/library/shows/'):
+                return {'id': 3, 'library': {'copies': [deepcopy(self.copy)]}}
+            return super().get(path)
+
+        def pages(self, path, params):
+            if path == '/sync/tracking/planning/movies':
+                return iter([{'movie': {'id': 3}, 'interactions': {'user': {'tracking': {'last': self.track}}}}] if self.track else [])
+            if path == '/sync/library/episodes':
+                return iter([{'episode': {'season_number': s, 'number': n, 'library': {'copy_id': 4}}} for s, n in self.episodes])
+            return super().pages(path, params)
+
+    client = NestedClient()
+    recorder = Recorder(client, tmp_path / 'token')
+    entries = recorder.before('tracking', {'movies': [{'id': 3, 'status': 'planning'}]})
+    client.track = {'status': 'planning', 'tracked_at': 'one'}
+    assert recorder.after(entries, {'added': {'planning': {'movies': 1}}, 'removed': {}}, True)
+    assert undo(client, tmp_path / 'token', recorder.run_id)['ready'] == 1
+
+    ep_entries = recorder.before('library', {'shows': [{'id': 3, 'copy_key': 'arr2wetrakr:x', 'new_copy': False, 'seasons': [{'number': 1, 'episodes': [{'number': 2}]}]}]})
+    client.copy['updated_at'] = 'v2'
+    client.episodes.append((1, 2))
+    assert recorder.after(ep_entries, {'copies': [{'id': 4, 'target': 'show', 'media_id': 3, 'result': 'added_items'}]}, True)
+
+
+def test_noop_recorder_creates_no_journal_file(tmp_path):
+    client = Client()
+    recorder = Recorder(client, tmp_path / 'token')
+    recorder.finish(True)
+    assert not recorder.path.exists()

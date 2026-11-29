@@ -59,14 +59,21 @@ def _path(token_path, run_id):
     return Path(str(token_path) + '.runs') / (run_id + '.json')
 
 
+def _unwrap(row, key):
+    return row.get(key, row) if isinstance(row, dict) and isinstance(row.get(key), dict) else row
+
+
 def _tracking(client, kind, media_id):
     rows = list(client.pages('/sync/tracking/planning/' + kind, {'extended': 'interactions', 'limit': 100}))
-    matches = [r for r in rows if r.get('id') == media_id]
+    matches = [r for r in rows if _unwrap(r, kind[:-1]).get('id') == media_id]
     if not matches:
         return None
     if len(matches) != 1:
         raise WeTrakrError('Ambiguous tracking item')
-    last = (((matches[0].get('interactions') or {}).get('user') or {}).get('tracking') or {}).get('last')
+    row = matches[0]
+    item = _unwrap(row, kind[:-1])
+    interactions = row.get('interactions') or (item.get('interactions') if isinstance(item, dict) else None) or {}
+    last = ((interactions.get('user') or {}).get('tracking') or {}).get('last')
     if not isinstance(last, dict) or last.get('status') != 'planning' or not isinstance(last.get('tracked_at'), str) or not last['tracked_at']:
         raise WeTrakrError('Tracking revision unavailable')
     return last
@@ -91,10 +98,10 @@ def _membership(client, media_id, copy_id):
     rows = client.pages('/sync/library/episodes', {'ownership': 'all', 'show_id': media_id, 'limit': 100})
     result = []
     for row in rows:
-        lib = row.get('library') or {}
+        ep = row.get('episode', row)
+        lib = row.get('library') or (ep.get('library') if isinstance(ep, dict) else None) or {}
         if lib.get('copy_id') != copy_id:
             continue
-        ep = row.get('episode', row)
         if type(ep.get('season_number')) is not int or type(ep.get('number')) is not int:
             raise WeTrakrError('Cannot identify copy episodes')
         result.append([ep['season_number'], ep['number']])
@@ -115,7 +122,6 @@ class Recorder:
         self.run_id = uuid.uuid4().hex
         self.path = _path(token_path, self.run_id)
         self.data = {'version': 1, 'account_id': _account(client), 'run_id': self.run_id, 'status': 'running', 'actions': []}
-        self.save()
 
     def save(self):
         _write(self.path, self.data)
@@ -152,7 +158,7 @@ class Recorder:
                     statuses = ('planning', 'watched', 'dropped', 'playing') if kind == 'movies' else ('planning', 'watching', 'waiting', 'watched', 'dropped', 'hold')
                     for status in statuses:
                         rows = self.client.pages(f'/sync/tracking/{status}/{kind}', {'compact': 'true', 'limit': 1000})
-                        if any(r.get('id') == media_id for r in rows):
+                        if any(_unwrap(r, kind[:-1]).get('id') == media_id for r in rows):
                             raise WeTrakrError('Tracking item already exists')
                     previous = _tracking(self.client, kind, media_id)
                     if previous is not None:
@@ -174,7 +180,7 @@ class Recorder:
                 removed = response.get('removed', {})
                 def nonzero(value):
                     return any(nonzero(v) for v in value.values()) if isinstance(value, dict) else bool(value)
-                if added != 1 or nonzero(removed):
+                if type(added) is not int or added != 1 or nonzero(removed):
                     continue
                 after = _tracking(self.client, kind, media_id)
                 if entry['before'] is None and after is not None:
@@ -234,8 +240,9 @@ class Recorder:
         return all(entry['state'] in ('ready', 'merged') for entry in entries)
 
     def finish(self, success):
-        self.data['status'] = 'success' if success else 'partial'
-        self.save()
+        if self.data['actions'] or self.path.exists():
+            self.data['status'] = 'success' if success else 'partial'
+            self.save()
 
 
 @_response_guard
@@ -276,11 +283,13 @@ def undo(client, token_path, run_id, apply=False):
         _write(path, data)
         if entry['target'] == 'tracking':
             response = client.post('/sync/tracking/remove', {kind: [{'id': media_id, 'status': 'planning'}]})
-            if not isinstance(response, dict) or response.get('removed', {}).get('planning', {}).get(kind) != 1 or response.get('notFound', {}).get(kind):
+            removed_count = response.get('removed', {}).get('planning', {}).get(kind) if isinstance(response, dict) else None
+            if not isinstance(response, dict) or type(removed_count) is not int or removed_count != 1 or response.get('notFound', {}).get(kind):
                 raise WeTrakrError('Undo result uncertain')
         elif entry['new_copy']:
             response = client.delete('/sync/library/copies/' + str(cid))
-            if not isinstance(response, dict) or response.get('deleted', {}).get('copies') != 1:
+            deleted_count = response.get('deleted', {}).get('copies') if isinstance(response, dict) else None
+            if not isinstance(response, dict) or type(deleted_count) is not int or deleted_count != 1:
                 raise WeTrakrError('Undo result uncertain')
         else:
             client.put('/sync/library/copies/' + str(cid), {'episodes_remove': entry['episodes_remove']})

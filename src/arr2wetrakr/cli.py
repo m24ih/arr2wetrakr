@@ -307,8 +307,9 @@ def _sync(client, settings, apply=False, limit=None, recorder=None):
             batches.append((target, payload, cost))
         else:
             batches[-1] = (batch_target, payload, size + cost)
-    if recorder is not None:
+    if recorder is not None and batches:
         summary["run_id"] = recorder.run_id
+        print(f"Sync run ID: {recorder.run_id}", file=sys.stderr, flush=True)
     for target, payload, _ in batches:
         payload = {key: value for key, value in payload.items() if value}
         if target == "tracking":
@@ -361,8 +362,6 @@ def main() -> int:
                 print(json.dumps(result, sort_keys=True))
                 return 0
             recorder = Recorder(client, settings.token_path) if args.apply else None
-            if recorder:
-                print(f"Sync run ID: {recorder.run_id}", file=sys.stderr, flush=True)
             result = _sync(client, settings, args.apply, args.limit, recorder)
         if args.json:
             print(json.dumps(result, sort_keys=True))
