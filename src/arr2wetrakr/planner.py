@@ -170,6 +170,8 @@ def plan_sync(
     tracking_shows,
     *,
     digital_source=None,
+    library_all_movies=None,
+    library_all_episodes=None,
 ):
     library = {"movies": [], "shows": []}
     tracking = {"movies": [], "shows": []}
@@ -177,6 +179,22 @@ def plan_sync(
         "Catalog identity and episode numbering require verification before writing.",
         "Existing owned episodes are retained when metadata changes; copies are not updated or removed.",
     ]
+
+    def copy_keys(rows):
+        keys = {}
+        for row in rows:
+            library = row.get("library") or {}
+            for copy in [library, *(library.get("copies") or [])]:
+                if copy.get("copy_key"):
+                    keys.setdefault(copy["copy_key"], set()).add(copy.get("ownership"))
+        return keys
+
+    movie_keys = copy_keys(
+        library_movies if library_all_movies is None else library_all_movies
+    )
+    episode_keys = copy_keys(
+        library_episodes if library_all_episodes is None else library_all_episodes
+    )
     movie_files = {f["id"]: f for f in inventory.movie_files if f.get("id") is not None}
     episode_files = {
         f["id"]: f for f in inventory.episode_files if f.get("id") is not None
@@ -199,9 +217,13 @@ def plan_sync(
         file = movie_files.get(movie.get("movieFileId"))
         if file and existing == []:
             metadata = _metadata(file)
-            library["movies"].append(
-                _copy(ids, _key("movie", ids), metadata, digital_source)
-            )
+            key = _key("movie", ids)
+            if key in movie_keys:
+                notes.append(
+                    "Existing movie copy key retained; ownership changes require review."
+                )
+            else:
+                library["movies"].append(_copy(ids, key, metadata, digital_source))
         elif file and existing:
             # Never mutate any existing copy without knowing its full collector state.
             notes.append(
@@ -283,7 +305,16 @@ def plan_sync(
             groups.setdefault(signature, []).append((season, number))
         for signature, numbers in sorted(groups.items()):
             metadata = json.loads(signature)
-            item = _copy(ids, _key("show", ids, metadata), metadata, digital_source)
+            key = _key("show", ids, metadata)
+            if key in episode_keys and episode_keys[key] != {"owned"}:
+                notes.append(
+                    "Existing show copy key retained; ownership changes require review."
+                )
+                continue
+            if key in episode_keys:
+                item = {"ids": ids, "copy_key": key}
+            else:
+                item = _copy(ids, key, metadata, digital_source)
             item["seasons"] = [
                 {
                     "number": season,

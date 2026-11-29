@@ -208,3 +208,73 @@ def test_missing_monitored_special_plans_show_and_unmonitored_does_not():
     assert not plan_sync(
         inventory(series=[show], episodes=[special]), [], [], [], []
     ).tracking["shows"]
+
+
+def test_existing_copy_keys_preserve_non_owned_and_user_edited_copies():
+    data = inventory(
+        movies=[{"id": 1, "tmdbId": 1, "movieFileId": 10}],
+        movie_files=[{"id": 10}],
+        series=[{"id": 2, "tvdbId": 2}],
+        episodes=[
+            {"seriesId": 2, "seasonNumber": 1, "episodeNumber": 1, "episodeFileId": 20}
+        ],
+        episode_files=[{"id": 20}],
+    )
+    planned = plan_sync(data, [], [], [], [])
+    movie_key = planned.library["movies"][0]["copy_key"]
+    show_key = planned.library["shows"][0]["copy_key"]
+    movies = [
+        {
+            "ids": {"tmdb": 1},
+            "library": {"copies": [{"copy_key": movie_key, "ownership": "wanted"}]},
+        }
+    ]
+    episodes = [
+        {
+            "show": {"ids": {"tvdb": 2}},
+            "season_number": 1,
+            "number": 1,
+            "library": {"copy_key": show_key, "ownership": "ordered"},
+        }
+    ]
+    original = deepcopy((movies, episodes))
+    plan = plan_sync(
+        data, [], [], [], [], library_all_movies=movies, library_all_episodes=episodes
+    )
+    assert plan.library == {"movies": [], "shows": []}
+    assert (movies, episodes) == original
+    assert sum("copy key" in note for note in plan.notes) == 2
+
+
+def test_owned_managed_show_accepts_new_episodes_without_changing_copy_fields():
+    data = inventory(
+        series=[{"id": 2, "tvdbId": 2}],
+        episodes=[
+            {"seriesId": 2, "seasonNumber": 1, "episodeNumber": 1, "episodeFileId": 20},
+            {"seriesId": 2, "seasonNumber": 1, "episodeNumber": 2, "episodeFileId": 20},
+        ],
+        episode_files=[{"id": 20}],
+    )
+    key = plan_sync(data, [], [], [], []).library["shows"][0]["copy_key"]
+    owned = [
+        {
+            "show": {"ids": {"tvdb": 2}},
+            "season_number": 1,
+            "number": 1,
+            "library": {
+                "copy_key": key,
+                "ownership": "owned",
+                "digital_source": "jellyfin",
+            },
+        }
+    ]
+    plan = plan_sync(
+        data, [], owned, [], [], library_all_episodes=owned, digital_source="plex"
+    )
+    assert plan.library["shows"] == [
+        {
+            "ids": {"tvdb": 2},
+            "copy_key": key,
+            "seasons": [{"number": 1, "episodes": [{"number": 2}]}],
+        }
+    ]
