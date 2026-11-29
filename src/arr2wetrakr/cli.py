@@ -4,7 +4,9 @@ import argparse
 import fcntl
 import json
 import os
+import signal
 import sys
+import threading
 from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
@@ -637,13 +639,34 @@ def main() -> int:
     undo_parser = subparsers.add_parser("undo", help="Preview or undo a recorded sync run.")
     undo_parser.add_argument("run_id")
     undo_parser.add_argument("--apply", action="store_true")
+    daemon_parser = subparsers.add_parser("daemon", help="Run periodic synchronization in the foreground.")
+    daemon_parser.add_argument("--interval", type=float, help="Sync interval in hours (defaults to SYNC_INTERVAL_HOURS).")
+    daemon_parser.add_argument("--dry-run", action="store_true", help="Run scheduled checks without writing changes.")
+    daemon_parser.add_argument("--run-on-start", action="store_true", help="Run one sync immediately before waiting.")
     args = parser.parse_args()
     if args.command in ("sync", "runs") and args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
+    if args.command == "daemon" and args.interval is not None and args.interval <= 0:
+        parser.error("--interval must be positive")
     try:
         settings = Settings()
         if args.command == "check-config":
             print("Configuration is valid.")
+            return 0
+        if args.command == "daemon":
+            from arr2wetrakr.scheduler import SyncScheduler
+
+            interval_hours = args.interval if args.interval is not None else settings.sync_interval_hours
+            stop_event = threading.Event()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(sig, lambda *_: stop_event.set())
+            SyncScheduler(
+                settings,
+                interval_seconds=interval_hours * 3600.0,
+                apply=not args.dry_run,
+                run_on_start=args.run_on_start,
+                stop_event=stop_event,
+            ).run_forever()
             return 0
         if args.command == "runs":
             runs = list_runs(settings.token_path)

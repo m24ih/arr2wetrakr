@@ -1,0 +1,17 @@
+services:
+  arr2wetrakr:
+    build: .
+    # image: ghcr.io/OWNER/arr2wetrakr:latest
+    container_name: arr2wetrakr
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TOKEN_PATH=/data/tokens.json
+    volumes:
+      - ./data:/data
+
+# First-time setup:
+#   1. cp .env.example .env  (fill in Radarr/Sonarr URLs & API keys)
+#   2. docker compose run --rm arr2wetrakr login
+#   3. docker compose up -d

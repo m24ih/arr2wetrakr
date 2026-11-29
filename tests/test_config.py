@@ -99,6 +99,15 @@ def test_default_wetrakr_client_id_fallback(monkeypatch):
     assert Settings(_env_file=None).wetrakr_client_id == "embedded-client"
 
 
+def test_sync_interval_hours_default_and_validation(configured_env, monkeypatch):
+    """Default sync_interval_hours when empty and reject non-positive values."""
+    monkeypatch.setenv("SYNC_INTERVAL_HOURS", "")
+    assert Settings(_env_file=None).sync_interval_hours == 6.0
+    monkeypatch.setenv("SYNC_INTERVAL_HOURS", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
 def test_check_config(configured_env, monkeypatch, tmp_path, capsys):
     """Validate a complete configuration using the CLI."""
     monkeypatch.chdir(tmp_path)

@@ -32,6 +32,14 @@ class Settings(BaseSettings):
         )
     )
     digital_source: str | None = None
+    sync_interval_hours: float = Field(default=6.0, gt=0)
+
+    @field_validator("sync_interval_hours", mode="before")
+    @classmethod
+    def _default_interval_when_empty(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return 6.0
+        return value
 
     @field_validator(
         "wetrakr_client_id",
@@ -50,6 +58,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_services(self):
+        import math
+
+        if not math.isfinite(self.sync_interval_hours) or self.sync_interval_hours <= 0:
+            raise ValueError("sync_interval_hours must be a finite positive number")
         client_id = (self.wetrakr_client_id or DEFAULT_WETRAKR_CLIENT_ID or "").strip()
         if not client_id:
             raise ValueError("wetrakr_client_id is required")
