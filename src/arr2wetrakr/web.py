@@ -6,6 +6,7 @@ import uuid
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from pathlib import Path
+from time import monotonic
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
@@ -15,7 +16,13 @@ from pydantic import BaseModel, ValidationError
 
 from arr2wetrakr.arr import InventoryError, check_arr_health
 from arr2wetrakr.cache import CatalogCache
-from arr2wetrakr.cli import _collect_status, _lock, _sync
+from arr2wetrakr.cli import (
+    _collect_local_status,
+    _collect_wetrakr_status,
+    _lock,
+    _sync,
+    _unavailable_wetrakr_status,
+)
 from arr2wetrakr.config import Settings
 from arr2wetrakr.journal import Recorder, list_runs, undo
 from arr2wetrakr.profiles import (
@@ -29,6 +36,7 @@ from arr2wetrakr.targeted import sync_movie, sync_show_episodes
 from arr2wetrakr.wetrakr import WeTrakr, WeTrakrError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+_STATUS_TTL = 60
 _basic_security = HTTPBasic(auto_error=False)
 
 
@@ -54,9 +62,10 @@ class ArrConfigRequest(BaseModel):
 
 
 class _DeviceLoginManager:
-    def __init__(self, settings: Settings, client_factory):
+    def __init__(self, settings: Settings, client_factory, on_complete):
         self.settings = settings
         self.client_factory = client_factory
+        self.on_complete = on_complete
         self._lock = threading.Lock()
         self._state: dict[str, Any] = {
             "status": "idle",
@@ -97,32 +106,21 @@ class _DeviceLoginManager:
                         ready.set()
 
                     client.login(notify)
-                with self._lock:
-                    self._state = {
-                        "status": "connected",
-                        "user_code": None,
-                        "verification_url": None,
-                        "error": None,
-                    }
+                state, error = "connected", None
             except WeTrakrError as exc:
-                msg = str(exc)
-                with self._lock:
-                    self._state = {
-                        "status": "expired" if "expired" in msg.lower() else "error",
-                        "user_code": None,
-                        "verification_url": None,
-                        "error": msg,
-                    }
-                ready.set()
+                error = str(exc)
+                state = "expired" if "expired" in error.lower() else "error"
             except (InventoryError, OSError, RuntimeError) as exc:
-                with self._lock:
-                    self._state = {
-                        "status": "error",
-                        "user_code": None,
-                        "verification_url": None,
-                        "error": str(exc),
-                    }
-                ready.set()
+                state, error = "error", str(exc)
+            self.on_complete()
+            with self._lock:
+                self._state = {
+                    "status": state,
+                    "user_code": None,
+                    "verification_url": None,
+                    "error": error,
+                }
+            ready.set()
 
         thread = threading.Thread(target=worker, daemon=True)
         with self._lock:
@@ -220,14 +218,22 @@ def create_app(
     start_scheduler: bool = False,
     client_factory=WeTrakr,
     recorder_factory=Recorder,
-    status_fn=_collect_status,
+    status_fn=None,
     sync_fn=_sync,
     undo_fn=undo,
     sync_movie_fn=sync_movie,
     sync_show_episodes_fn=sync_show_episodes,
 ) -> FastAPI:
     """Build the FastAPI Web UI and targeted webhook application."""
-    login_manager = _DeviceLoginManager(settings, client_factory)
+    status_lock = threading.Lock()
+    cached_status: tuple[float, int | None, dict[str, Any]] | None = None
+
+    def invalidate_status():
+        nonlocal cached_status
+        with status_lock:
+            cached_status = None
+
+    login_manager = _DeviceLoginManager(settings, client_factory, invalidate_status)
     debouncer = _SonarrDebouncer(settings, client_factory, recorder_factory, sync_show_episodes_fn)
     stop_event = threading.Event()
     sync_progress: dict[str, dict[str, Any]] = {}
@@ -340,11 +346,37 @@ def create_app(
 
     @app.get("/api/status", dependencies=[Depends(require_web_auth)])
     def api_status():
+        nonlocal cached_status
         try:
-            with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
-                effective, source, account_id = _active_context(client)
-                data = status_fn(client, effective)
-                data["config"] = safe_config_view(effective, source, account_id)
+            with _lock(settings.token_path), status_lock:
+                if cached_status is None or monotonic() >= cached_status[0]:
+                    with client_factory(settings, settings.token_path) as client:
+                        connected = bool(client.token)
+                        account_id = None
+                        account = None
+                        try:
+                            if connected:
+                                account = client.get("/account/settings")
+                                if isinstance(account, dict) and type(account.get("id")) is int and account["id"] > 0:
+                                    account_id = account["id"]
+                            if status_fn is not None:
+                                effective, _ = resolve_settings(settings, store, account_id)
+                                snapshot = status_fn(client, effective)
+                            else:
+                                wt = (_collect_wetrakr_status(client, account) if connected
+                                      else _unavailable_wetrakr_status(connected))
+                                snapshot = {"wetrakr": wt}
+                        except WeTrakrError as exc:
+                            if exc.status != 429 and status_fn is not None:
+                                raise
+                            snapshot = {"wetrakr": _unavailable_wetrakr_status(connected, exc)}
+                    cached_status = (monotonic() + _STATUS_TTL, account_id, snapshot)
+                _, account_id, snapshot = cached_status
+                effective, source = resolve_settings(settings, store, account_id)
+            data = dict(snapshot)
+            if "arr" not in data:
+                data.update(_collect_local_status(effective))
+            data["config"] = safe_config_view(effective, source, account_id)
         except (WeTrakrError, OSError) as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from None
         data["scheduler"] = {
@@ -382,6 +414,7 @@ def create_app(
             def run_with_progress() -> None:
                 try:
                     with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
+                        invalidate_status()
                         effective, _, _ = _active_context(client)
                         if not effective.has_radarr and not effective.has_sonarr:
                             raise WeTrakrError("Configure Radarr or Sonarr in Connect & Setup first")
@@ -406,6 +439,7 @@ def create_app(
             return {"task_id": task_id}
         try:
             with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
+                invalidate_status()
                 effective, _, _ = _active_context(client)
                 if not effective.has_radarr and not effective.has_sonarr:
                     raise HTTPException(status_code=400, detail="Configure Radarr or Sonarr in Connect & Setup first")
@@ -438,6 +472,7 @@ def create_app(
     def api_undo(run_id: str, body: UndoRequest):
         try:
             with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
+                invalidate_status()
                 return undo_fn(client, settings.token_path, run_id, body.apply)
         except (WeTrakrError, OSError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -455,6 +490,7 @@ def create_app(
         try:
             with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
                 client.logout()
+                invalidate_status()
             with login_manager._lock:
                 login_manager._state = {"status": "idle", "user_code": None, "verification_url": None, "error": None}
             return {"ok": True}
@@ -497,6 +533,7 @@ def create_app(
                         "digital_source": candidate.digital_source,
                     },
                 )
+                invalidate_status()
             return {
                 "config": safe_config_view(candidate, "profile", account_id),
                 "health": check_arr_health(candidate),

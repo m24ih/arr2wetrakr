@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+_DAILY_QUOTA_CODES = {"APP_QUOTA_EXCEEDED", "APP_USER_QUOTA_EXCEEDED", "QUOTA_EXCEEDED"}
+
 
 class WeTrakrError(RuntimeError):
     """An API, authentication, or local token storage error."""
@@ -128,7 +130,53 @@ class WeTrakr:
             raise WeTrakrError("Invalid WeTrakr response", response.status_code) from None
 
     @staticmethod
+    def _rate_limit_code(response):
+        try:
+            body = response.json()
+        except ValueError:
+            return None
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict):
+            error = error.get("code")
+        return error if isinstance(error, str) else None
+
+    @staticmethod
+    def _rate_limit_delay(response, *, daily=False):
+        headers = ("Retry-After", "X-Quota-Reset", "RateLimit-Reset") if daily else (
+            "Retry-After", "RateLimit-Reset",
+        )
+        for name in headers:
+            try:
+                delay = float(response.headers.get(name, ""))
+            except ValueError:
+                continue
+            if math.isfinite(delay) and delay >= 0:
+                return delay
+        return None
+
+    @staticmethod
     def _check(response):
+        if response.status_code == 429:
+            code = WeTrakr._rate_limit_code(response)
+            daily = code in _DAILY_QUOTA_CODES
+            delay = WeTrakr._rate_limit_delay(response, daily=daily)
+            if daily:
+                if delay is None:
+                    delay = 86400 - time.time() % 86400
+                hours, minutes = divmod(math.ceil(delay / 60), 60)
+                if code == "APP_QUOTA_EXCEEDED":
+                    message = (
+                        f"WeTrakr daily app quota exceeded (HTTP 429); resets in ~{hours}h {minutes}m "
+                        "(midnight UTC). Request a production key on WeTrakr Discord for higher limits."
+                    )
+                else:
+                    message = f"WeTrakr daily quota exceeded (HTTP 429); resets in ~{hours}h {minutes}m."
+            elif delay is not None:
+                minutes, seconds = divmod(math.ceil(delay), 60)
+                message = f"WeTrakr rate limit reached (HTTP 429); retry in ~{minutes}m {seconds}s."
+            else:
+                message = "WeTrakr rate limit reached (HTTP 429); retry later."
+            raise WeTrakrError(message, status=429)
         if not 200 <= response.status_code < 300:
             raise WeTrakrError(f"WeTrakr request failed (HTTP {response.status_code})", response.status_code)
 
@@ -172,12 +220,14 @@ class WeTrakr:
             if response.status_code == 200:
                 self._save_token(self._body(response))
                 return
+            if response.status_code == 429:
+                if self._rate_limit_code(response) == "slow_down":
+                    interval += 5
+                    continue
+                self._check(response)
             body = self._body(response)
             error = body.get("error") if isinstance(body, dict) else None
             if response.status_code == 400 and error == "authorization_pending":
-                continue
-            if response.status_code == 429 and error == "slow_down":
-                interval += 5
                 continue
             self._check(response)
 
@@ -189,19 +239,12 @@ class WeTrakr:
                 self._refresh()
                 continue
             if method == "GET" and response.status_code == 429 and attempt < 2:
-                body = self._body(response)
-                error = body.get("error") if isinstance(body, dict) else None
-                if isinstance(error, dict):
-                    error = error.get("code")
-                if error in {"QUOTA_EXCEEDED", "APP_QUOTA_EXCEEDED", "APP_USER_QUOTA_EXCEEDED"}:
+                if self._rate_limit_code(response) in _DAILY_QUOTA_CODES:
                     self._check(response)
-                try:
-                    delay = float(response.headers.get("Retry-After", "1"))
-                except ValueError:
-                    delay = 1
-                if not math.isfinite(delay) or delay < 0 or delay > 30:
+                delay = self._rate_limit_delay(response)
+                if delay is not None and delay > 30:
                     self._check(response)
-                time.sleep(delay)
+                time.sleep(1 if delay is None else delay)
                 continue
             self._check(response)
             return response

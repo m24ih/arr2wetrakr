@@ -4,13 +4,14 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from arr2wetrakr.cli import _collect_status
 from arr2wetrakr.config import Settings
 from arr2wetrakr.planner import plan_sync
 from arr2wetrakr.web import create_app
+from arr2wetrakr.wetrakr import WeTrakrError
 
 
 def _make_settings(tmp_path, **overrides):
@@ -105,7 +106,6 @@ def test_health_index_status_and_poster_in_sync(tmp_path, monkeypatch):
         settings,
         client_factory=FakeWeTrakr,
         recorder_factory=FakeRecorder,
-        status_fn=_collect_status,
         sync_fn=fake_sync,
     )
     client = TestClient(app)
@@ -122,6 +122,119 @@ def test_health_index_status_and_poster_in_sync(tmp_path, monkeypatch):
     assert sync_res["details"]["planned"][0]["poster_url"] == "https://image.tmdb.org/t/p/w500/dune2.jpg"
 
     assert client.get("/api/runs").json() == {"runs": []}
+
+
+@pytest.mark.parametrize("limited_path", ["/account/settings", "/account/plan-usage"])
+def test_status_rate_limit_keeps_dashboard_available(tmp_path, monkeypatch, limited_path):
+    paths = []
+    message = "WeTrakr rate limit reached (HTTP 429); retry in ~1m 5s."
+
+    class RateLimitedWeTrakr(FakeWeTrakr):
+        def get(self, path, params=None):
+            paths.append(path)
+            if path == limited_path:
+                raise WeTrakrError(message, status=429)
+            return super().get(path, params)
+
+    monkeypatch.setattr("arr2wetrakr.cli.check_arr_health", lambda _: {"radarr": {}, "sonarr": {}})
+    client = TestClient(create_app(_make_settings(tmp_path), client_factory=RateLimitedWeTrakr))
+
+    for _ in range(2):
+        response = client.get("/api/status")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["wetrakr"]["connected"] is True
+        assert data["wetrakr"]["rate_limited"] is True
+        assert data["wetrakr"]["error"] == message
+        assert data["config"]["radarr_has_key"] is True
+        assert data["scheduler"]["enabled"] is False
+        assert data["webhooks"]["secret_enabled"] is False
+        assert data["arr"] == {"radarr": {}, "sonarr": {}}
+        assert "r-secret" not in response.text
+    assert paths == (["/account/settings"] if limited_path == "/account/settings"
+                     else ["/account/settings", "/account/plan-usage"])
+
+
+def test_status_cache_expires_and_is_invalidated_by_sync_and_logout(tmp_path, monkeypatch):
+    paths = []
+    now = 100
+    token_present = True
+    health_calls = []
+
+    class CountingWeTrakr(FakeWeTrakr):
+        def __init__(self, settings, token_path):
+            super().__init__(settings, token_path)
+            if not token_present:
+                self.token = None
+
+        def get(self, path, params=None):
+            paths.append(path)
+            return super().get(path, params)
+
+        def logout(self):
+            nonlocal token_present
+            token_present = False
+            super().logout()
+
+    def health(_):
+        health_calls.append(True)
+        return {"radarr": {}, "sonarr": {}}
+
+    monkeypatch.setattr("arr2wetrakr.cli.check_arr_health", health)
+    monkeypatch.setattr("arr2wetrakr.web.monotonic", lambda: now)
+    client = TestClient(create_app(
+        _make_settings(tmp_path), client_factory=CountingWeTrakr, sync_fn=lambda *a, **kw: {},
+    ))
+    account_requests = ["/account/settings", "/account/plan-usage"]
+
+    assert client.get("/api/status").json()["wetrakr"]["connected"] is True
+    now += 59
+    assert client.get("/api/status").status_code == 200
+    assert paths == account_requests
+    assert len(health_calls) == 2
+
+    now += 1
+    assert client.get("/api/status").status_code == 200
+    assert paths == account_requests * 2
+
+    assert client.post("/api/sync", json={}).status_code == 200
+    paths.clear()  # Exclude the account lookup needed for sync itself.
+    assert client.get("/api/status").status_code == 200
+    assert paths == account_requests
+
+    assert client.post("/api/logout").status_code == 200
+    assert client.get("/api/status").json()["wetrakr"]["connected"] is False
+    assert paths == account_requests
+
+
+def test_device_login_completion_invalidates_status_cache(tmp_path, monkeypatch):
+    token_present = False
+    finish_login = threading.Event()
+
+    class LoginWeTrakr(FakeWeTrakr):
+        def __init__(self, settings, token_path):
+            super().__init__(settings, token_path)
+            if not token_present:
+                self.token = None
+
+        def login(self, notify):
+            nonlocal token_present
+            notify("https://wetrakr.com/activate", "WTRK-8492")
+            if not finish_login.wait(timeout=2):
+                raise WeTrakrError("Test login expired")
+            token_present = True
+
+    monkeypatch.setattr("arr2wetrakr.cli.check_arr_health", lambda _: {"radarr": {}, "sonarr": {}})
+    client = TestClient(create_app(_make_settings(tmp_path), client_factory=LoginWeTrakr))
+    assert client.post("/api/login/start").json()["status"] == "pending"
+    assert client.get("/api/status").json()["wetrakr"]["connected"] is False
+
+    finish_login.set()
+    deadline = time.monotonic() + 2
+    while client.get("/api/login/status").json()["status"] == "pending" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert client.get("/api/login/status").json()["status"] == "connected"
+    assert client.get("/api/status").json()["wetrakr"]["connected"] is True
 
 
 def test_sync_progress_reports_current_title_and_result(tmp_path):

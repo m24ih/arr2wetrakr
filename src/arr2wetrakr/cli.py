@@ -555,68 +555,78 @@ def _print_sync_summary(result, *, verbose=False):
     print("\n".join(lines))
 
 
-def _collect_status(client, settings):
+def _collect_local_status(settings):
     arr_health = check_arr_health(settings)
     cache_stats = CatalogCache(settings.token_path).stats()
     runs = list_runs(settings.token_path)
-    latest_run = runs[0] if runs else None
-    if not client.token:
-        wetrakr_status = {
-            "logged_in": False,
-            "ok": False,
-            "account": None,
-            "quota": None,
-            "error": "Not logged in",
-        }
-    else:
-        try:
-            account = client.get("/account/settings")
-            usage = client.get("/account/plan-usage")
-            features = usage.get("features", []) if isinstance(usage, dict) else []
-            quotas = [f for f in features if isinstance(f, dict) and f.get("key") == "library_titles"]
-            quota_info = None
-            if len(quotas) == 1:
-                quota_info = {
-                    k: quotas[0].get(k)
-                    for k in ("used", "limit")
-                    if type(quotas[0].get(k)) is int
-                }
-            info = account.get("info") if isinstance(account, dict) and isinstance(account.get("info"), dict) else {}
-            images = account.get("images") if isinstance(account, dict) and isinstance(account.get("images"), dict) else {}
-            avatar = images.get("avatar") if isinstance(images.get("avatar"), str) else None
-            avatar_url = None
-            if avatar:
-                if avatar.startswith(("https://", "http://")):
-                    avatar_url = avatar
-                elif "/" not in avatar and "\\" not in avatar and ".." not in avatar:
-                    avatar_url = f"https://api.wetrakr.com/uploads/avatars/{avatar}"
-            wetrakr_status = {
-                "logged_in": True,
-                "ok": True,
-                "account": {
-                    "id": account.get("id") if isinstance(account, dict) else None,
-                    "username": info.get("username") or (account.get("username") if isinstance(account, dict) else None),
-                    "display_name": info.get("display_name"),
-                    "plan": account.get("plan") if isinstance(account, dict) else None,
-                    "avatar_url": avatar_url,
-                },
-                "quota": quota_info,
-                "error": None,
-            }
-        except WeTrakrError as exc:
-            wetrakr_status = {
-                "logged_in": True,
-                "ok": False,
-                "account": None,
-                "quota": None,
-                "error": str(exc),
-            }
     return {
         "arr": arr_health,
-        "wetrakr": wetrakr_status,
         "cache": cache_stats,
-        "latest_run": latest_run,
+        "latest_run": runs[0] if runs else None,
     }
+
+
+def _unavailable_wetrakr_status(connected, exc=None):
+    return {
+        "logged_in": connected,
+        "connected": connected,
+        "rate_limited": exc is not None and exc.status == 429,
+        "ok": False,
+        "account": None,
+        "quota": None,
+        "error": str(exc) if exc is not None else "Not logged in",
+    }
+
+
+def _collect_wetrakr_status(client, account):
+    usage = client.get("/account/plan-usage")
+    features = usage.get("features", []) if isinstance(usage, dict) else []
+    quotas = [f for f in features if isinstance(f, dict) and f.get("key") == "library_titles"]
+    quota_info = None
+    if len(quotas) == 1:
+        quota_info = {
+            k: quotas[0].get(k)
+            for k in ("used", "limit")
+            if type(quotas[0].get(k)) is int
+        }
+    info = account.get("info") if isinstance(account, dict) and isinstance(account.get("info"), dict) else {}
+    images = account.get("images") if isinstance(account, dict) and isinstance(account.get("images"), dict) else {}
+    avatar = images.get("avatar") if isinstance(images.get("avatar"), str) else None
+    avatar_url = None
+    if avatar:
+        if avatar.startswith(("https://", "http://")):
+            avatar_url = avatar
+        elif "/" not in avatar and "\\" not in avatar and ".." not in avatar:
+            avatar_url = f"https://api.wetrakr.com/uploads/avatars/{avatar}"
+    return {
+        "logged_in": True,
+        "connected": True,
+        "rate_limited": False,
+        "ok": True,
+        "account": {
+            "id": account.get("id") if isinstance(account, dict) else None,
+            "username": info.get("username") or (account.get("username") if isinstance(account, dict) else None),
+            "display_name": info.get("display_name"),
+            "plan": account.get("plan") if isinstance(account, dict) else None,
+            "avatar_url": avatar_url,
+        },
+        "quota": quota_info,
+        "error": None,
+    }
+
+
+def _collect_status(client, settings):
+    data = _collect_local_status(settings)
+    connected = bool(client.token)
+    try:
+        if connected:
+            account = client.get("/account/settings")
+            data["wetrakr"] = _collect_wetrakr_status(client, account)
+        else:
+            data["wetrakr"] = _unavailable_wetrakr_status(connected)
+    except WeTrakrError as exc:
+        data["wetrakr"] = _unavailable_wetrakr_status(connected, exc)
+    return data
 
 
 def _print_status(status):

@@ -341,6 +341,7 @@
             <span id="wt-quota-text">—</span>
           </div>
           <div class="progress-track"><div class="progress-fill" id="wt-quota-bar"></div></div>
+          <div class="hidden" id="wt-error" role="status" style="margin-top:10px;color:var(--amber);font-size:13px"></div>
         </div>
 
         <div class="card">
@@ -655,15 +656,15 @@
       const desc = document.getElementById('connect-wt-desc');
       const codeArea = document.getElementById('login-code-area');
 
-      if (wt && wt.logged_in && wt.ok) {
+      if (wt && wt.logged_in && (wt.ok || wt.rate_limited)) {
         const acct = wt.account || {};
-        pill.className = 'pill ok';
-        pill.textContent = 'Connected';
+        pill.className = wt.rate_limited ? 'pill warn' : 'pill ok';
+        pill.textContent = wt.rate_limited ? 'Rate limited' : 'Connected';
         prof.classList.remove('hidden');
         document.getElementById('connect-wt-user').textContent = acct.display_name || acct.username || 'Connected';
         document.getElementById('connect-wt-plan').textContent = (acct.username ? '@' + acct.username : '') + (acct.plan ? ' • ' + acct.plan : '');
         renderAvatar(acct, 'connect-wt-avatar');
-        desc.textContent = 'Signed in. You can switch accounts at any time; each WeTrakr account keeps its own Radarr/Sonarr profile.';
+        desc.textContent = wt.rate_limited ? wt.error : 'Signed in. You can switch accounts at any time; each WeTrakr account keeps its own Radarr/Sonarr profile.';
         startBtn.classList.add('hidden');
         codeArea.classList.add('hidden');
         logoutBtn.classList.remove('hidden');
@@ -689,15 +690,19 @@
 
         const wt = data.wetrakr;
         const wtPill = document.getElementById('wt-pill');
+        const wtError = document.getElementById('wt-error');
+        wtError.textContent = wt.logged_in ? (wt.error || '') : '';
+        wtError.classList.toggle('hidden', !wtError.textContent);
+        document.getElementById('wt-quota-text').textContent = '—';
+        document.getElementById('wt-quota-bar').style.width = '0%';
         if (!wt.logged_in) {
           wtPill.className = 'pill warn'; wtPill.textContent = 'Not logged in';
           document.getElementById('wt-user').textContent = 'Connect WeTrakr';
           document.getElementById('wt-plan').textContent = 'Go to Connect & Setup';
-          document.getElementById('wt-quota-text').textContent = '—';
-          document.getElementById('wt-quota-bar').style.width = '0%';
           renderAvatar(null);
-        } else if (wt.ok) {
-          wtPill.className = 'pill ok'; wtPill.textContent = 'Connected';
+        } else if (wt.ok || wt.rate_limited) {
+          wtPill.className = wt.rate_limited ? 'pill warn' : 'pill ok';
+          wtPill.textContent = wt.rate_limited ? 'Rate limited' : 'Connected';
           const acct = wt.account || {};
           document.getElementById('wt-user').textContent = acct.display_name || acct.username || 'Connected';
           document.getElementById('wt-plan').textContent = (acct.username ? '@' + acct.username : '') + (acct.plan ? ' • ' + acct.plan : '');
@@ -709,7 +714,9 @@
           }
         } else {
           wtPill.className = 'pill err'; wtPill.textContent = 'Error';
-          document.getElementById('wt-user').textContent = wt.error || 'Auth error';
+          document.getElementById('wt-user').textContent = 'Account unavailable';
+          document.getElementById('wt-plan').textContent = '';
+          renderAvatar(null);
         }
 
         syncConnectAccountCard(wt);

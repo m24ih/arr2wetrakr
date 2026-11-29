@@ -106,3 +106,47 @@ def test_no_token_and_quota_is_not_retried(settings, tmp_path):
             api.get("/sync/library/movies")
         assert error.value.status == 429
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("error", ["APP_QUOTA_EXCEEDED", {"code": "APP_QUOTA_EXCEEDED"}])
+def test_app_quota_429_formats_retry_after(error):
+    response = httpx.Response(429, json={"error": error}, headers={"Retry-After": "7500"})
+    with pytest.raises(WeTrakrError) as raised:
+        WeTrakr._check(response)
+    assert raised.value.status == 429
+    assert str(raised.value) == (
+        "WeTrakr daily app quota exceeded (HTTP 429); resets in ~2h 5m (midnight UTC). "
+        "Request a production key on WeTrakr Discord for higher limits."
+    )
+
+
+@pytest.mark.parametrize("code", ["APP_USER_QUOTA_EXCEEDED", "QUOTA_EXCEEDED"])
+def test_daily_429_formats_reset_header(code):
+    response = httpx.Response(429, json={"error": code}, headers={"RateLimit-Reset": "3900"})
+    with pytest.raises(WeTrakrError, match=r"^WeTrakr daily quota exceeded \(HTTP 429\); resets in ~1h 5m\.$"):
+        WeTrakr._check(response)
+
+
+@pytest.mark.parametrize("content", [
+    b"untrusted private response",
+    b'{"error": {"code": "untrusted private response"}}',
+    b'{"error": {"code": ["untrusted private response"]}}',
+])
+def test_generic_429_does_not_echo_response(settings, tmp_path, content):
+    path = tmp_path / "tokens"
+    path.write_text(json.dumps({**tokens(), "expires_at": 9999999999}))
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(429, content=content, headers={
+            "Retry-After": "untrusted private header",
+            "RateLimit-Reset": "65",
+        })
+
+    with (WeTrakr(settings, path, transport=httpx.MockTransport(handle)) as api,
+          pytest.raises(WeTrakrError) as raised):
+        api.get("/account/settings")
+    assert raised.value.status == 429
+    assert str(raised.value) == "WeTrakr rate limit reached (HTTP 429); retry in ~1m 5s."
+    assert len(calls) == 1
