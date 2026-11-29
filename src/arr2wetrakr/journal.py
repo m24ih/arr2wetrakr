@@ -111,9 +111,11 @@ def _membership(client, media_id, copy_id):
 
 
 def _valid_copy(copy, kind, media_id, copy_id):
-    return (isinstance(copy, dict) and copy.get('id') == copy_id and copy.get('target') == kind[:-1]
-            and copy.get('media_id') == media_id and isinstance(copy.get('updated_at'), str)
-            and bool(copy['updated_at']))
+    if not (isinstance(copy, dict) and copy.get('id') == copy_id and copy.get('target') == kind[:-1]
+            and copy.get('media_id') == media_id):
+        return False
+    stamp = copy.get('updated_at') or copy.get('collected_at')
+    return isinstance(stamp, str) and bool(stamp)
 
 
 class Recorder:

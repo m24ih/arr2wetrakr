@@ -228,3 +228,14 @@ def test_noop_recorder_creates_no_journal_file(tmp_path):
     recorder = Recorder(client, tmp_path / 'token')
     recorder.finish(True)
     assert not recorder.path.exists()
+
+
+def test_copy_with_collected_at_and_no_updated_at_is_verified_and_undone(tmp_path):
+    client = Client()
+    recorder = Recorder(client, tmp_path / 'token')
+    entries = recorder.before('library', {'movies': [{'id': 3, 'copy_key': 'arr2wetrakr:x', 'new_copy': True}]})
+    client.copy = {'id': 4, 'target': 'movie', 'media_id': 3, 'ownership': 'owned', 'copy_key': 'arr2wetrakr:x', 'collected_at': '2026-11-29T14:27:43.250Z', 'status': 'created'}
+    assert recorder.after(entries, {'copies': [{'id': 4, 'target': 'movie', 'media_id': 3, 'result': 'added'}]}, True)
+    recorder.finish(True)
+    assert undo(client, tmp_path / 'token', recorder.run_id, True)['undone'] == 1
+    assert client.deleted == 1
