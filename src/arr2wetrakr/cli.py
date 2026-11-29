@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from arr2wetrakr.arr import InventoryError, read_inventory
 from arr2wetrakr.config import Settings
+from arr2wetrakr.journal import Recorder, undo
 from arr2wetrakr.planner import plan_sync
 from arr2wetrakr.wetrakr import WeTrakr, WeTrakrError
 
@@ -227,7 +228,7 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
     return skipped
 
 
-def _sync(client, settings, apply=False, limit=None):
+def _sync(client, settings, apply=False, limit=None, recorder=None):
     inventory = read_inventory(settings)
     existing = {kind: list(client.pages("/sync/library/" + kind, {"ownership": "all", "extended": "metadata", "limit": 100})) for kind in ("movies", "shows")}
     owned_movies = list(client.pages("/sync/library/movies", {"ownership": "owned", "extended": "metadata", "limit": 100}))
@@ -292,7 +293,7 @@ def _sync(client, settings, apply=False, limit=None):
         if cost > 200:
             raise WeTrakrError("Planned item exceeds batch limit")
         duplicate_key = bool(batches and target == "library" and kind == "shows" and row.get("copy_key") and any(item.get("copy_key") == row["copy_key"] for item in batches[-1][1]["shows"]))
-        if limit is not None or not batches or batches[-1][0] != target or duplicate_key:
+        if recorder is not None or limit is not None or not batches or batches[-1][0] != target or duplicate_key:
             batches.append((target, {"movies": [], "shows": []}, 0))
         batch_target, payload, size = batches[-1]
         payload[kind].append(row)
@@ -306,15 +307,26 @@ def _sync(client, settings, apply=False, limit=None):
             batches.append((target, payload, cost))
         else:
             batches[-1] = (batch_target, payload, size + cost)
+    if recorder is not None:
+        summary["run_id"] = recorder.run_id
     for target, payload, _ in batches:
         payload = {key: value for key, value in payload.items() if value}
         if target == "tracking":
             payload["allow_rewatch"] = False
+        entries = recorder.before(target, payload) if recorder else None
         response = client.post("/sync/" + target, payload)
         summary["requests"] += 1
-        if _failures(response):
+        failed = _failures(response)
+        if recorder:
+            verified = recorder.after(entries, response, not failed)
+            if not verified:
+                failed = True
+                summary["journal_incomplete"] = True
+        if failed:
             summary["partial_failure"] = True
             break
+    if recorder:
+        recorder.finish(not summary["partial_failure"])
     return summary
 
 
@@ -328,6 +340,9 @@ def main() -> int:
     sync.add_argument("--apply", action="store_true", help="Write the planned changes.")
     sync.add_argument("--limit", type=int, help="Maximum number of write requests for a pilot run.")
     sync.add_argument("--json", action="store_true", help="Print a machine-readable summary.")
+    undo_parser = subparsers.add_parser("undo", help="Preview or undo a recorded sync run.")
+    undo_parser.add_argument("run_id")
+    undo_parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if args.command == "sync" and args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
@@ -341,11 +356,18 @@ def main() -> int:
                 client.login(lambda url, code: print(f"Open {url} and enter code {code}", flush=True))
                 print("Login complete.")
                 return 0
-            result = _sync(client, settings, args.apply, args.limit)
+            if args.command == "undo":
+                result = undo(client, settings.token_path, args.run_id, args.apply)
+                print(json.dumps(result, sort_keys=True))
+                return 0
+            recorder = Recorder(client, settings.token_path) if args.apply else None
+            if recorder:
+                print(f"Sync run ID: {recorder.run_id}", file=sys.stderr, flush=True)
+            result = _sync(client, settings, args.apply, args.limit, recorder)
         if args.json:
             print(json.dumps(result, sort_keys=True))
         else:
-            print(f"{result['mode']}: {json.dumps(result['planned'], sort_keys=True)}; requests={result['requests']}; partial_failure={result['partial_failure']}; notes={result['notes']}; quota={json.dumps(result['quota'], sort_keys=True)}; skipped={json.dumps(result['skipped'], sort_keys=True)}")
+            print(f"{result['mode']}: {json.dumps(result['planned'], sort_keys=True)}; requests={result['requests']}; partial_failure={result['partial_failure']}; notes={result['notes']}; quota={json.dumps(result['quota'], sort_keys=True)}; skipped={json.dumps(result['skipped'], sort_keys=True)}; journal_incomplete={result.get('journal_incomplete', False)}")
         return int(result["partial_failure"])
     except ValidationError:
         parser.exit(1, "Invalid configuration. Check required settings.\n")

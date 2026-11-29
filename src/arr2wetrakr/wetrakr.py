@@ -192,6 +192,12 @@ class WeTrakr:
     def post(self, path, payload):
         return self._body(self._api("POST", path, payload=payload))
 
+    def put(self, path, payload):
+        return self._body(self._api("PUT", path, payload=payload))
+
+    def delete(self, path):
+        return self._body(self._api("DELETE", path))
+
     def pages(self, path, params=None):
         query = dict(params or {})
         compact = str(query.get("compact", "")).lower() in {"true", "1", "yes"}

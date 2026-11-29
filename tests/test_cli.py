@@ -39,6 +39,47 @@ def test_dry_run_apply_and_partial(monkeypatch):
     assert cli._sync(client, settings, apply=True)["partial_failure"] is True
 
 
+def test_sync_stops_when_journal_readback_is_unverified(monkeypatch):
+    plan = SimpleNamespace(
+        library={"movies": [{"ids": {"tmdb": 1}}, {"ids": {"tmdb": 2}}], "shows": []},
+        tracking={"movies": [], "shows": []}, counts={}, notes=[],
+    )
+    monkeypatch.setattr(cli, "read_inventory", lambda settings: object())
+    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: deepcopy(plan))
+    events = []
+
+    class RecordingClient(Client):
+        def post(self, path, payload):
+            events.append(("post", path, payload))
+            return super().post(path, payload)
+
+    class Recorder:
+        run_id = "test-run"
+
+        def before(self, target, payload):
+            events.append(("before", target, payload))
+            return ["entry"]
+
+        def after(self, entries, response, successful):
+            events.append(("after", entries, response, successful))
+            return False
+
+        def finish(self, success):
+            events.append(("finish", success))
+
+    client = RecordingClient()
+    result = cli._sync(client, SimpleNamespace(digital_source=None), apply=True, recorder=Recorder())
+    assert [event[0] for event in events] == ["before", "post", "after", "finish"]
+    assert events[0][1:] == ("library", {"movies": [{"id": 1}]})
+    assert events[2][1:] == (["entry"], {"added": {"movies": 1}}, True)
+    assert events[3] == ("finish", False)
+    assert len(client.posts) == 1
+    assert result["requests"] == 1
+    assert result["partial_failure"] is True
+    assert result["journal_incomplete"] is True
+    assert result["run_id"] == "test-run"
+
+
 def test_quota_allows_existing_title():
     plan = SimpleNamespace(library={"movies": [], "shows": [{"ids": {"tvdb": 12}}]})
     assert cli._new_titles(plan, {"movies": [], "shows": [{"ids": {"tvdb": 12}}]}) == 0
