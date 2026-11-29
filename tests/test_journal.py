@@ -239,3 +239,14 @@ def test_copy_with_collected_at_and_no_updated_at_is_verified_and_undone(tmp_pat
     recorder.finish(True)
     assert undo(client, tmp_path / 'token', recorder.run_id, True)['undone'] == 1
     assert client.deleted == 1
+
+
+def test_restored_copy_with_updated_result_is_verified_and_undone(tmp_path):
+    client = Client()
+    recorder = Recorder(client, tmp_path / 'token')
+    entries = recorder.before('library', {'movies': [{'id': 3, 'copy_key': 'arr2wetrakr:x', 'new_copy': True}]})
+    client.copy = new_copy()
+    assert recorder.after(entries, {'copies': [{'id': 4, 'target': 'movie', 'media_id': 3, 'result': 'updated'}]}, True)
+    recorder.finish(True)
+    assert undo(client, tmp_path / 'token', recorder.run_id, True)['undone'] == 1
+    assert client.deleted == 1

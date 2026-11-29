@@ -208,7 +208,7 @@ class Recorder:
                 private_fields = ('edition', 'packaging', 'region', 'discs', 'condition', 'barcode', 'location', 'notes', 'purchase', 'loan', 'digital_source_detail', 'video_codec', 'bitrate', 'audio_languages', 'subtitle_languages')
                 if old is None and any(copy.get(k) not in (None, '', [], {}) and k not in entry['request'] for k in private_fields):
                     continue
-                if (old is None and evidence[0]['result'] != 'added') or (old is not None and evidence[0]['result'] not in ('updated', 'added_items')):
+                if old is not None and evidence[0]['result'] not in ('updated', 'added_items'):
                     continue
                 if copy.get('ownership') != 'owned':
                     continue
