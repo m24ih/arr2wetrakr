@@ -51,9 +51,21 @@ def _metadata(file):
         media.get("resolution") or media.get("videoResolution") or ""
     ).lower()
     scan = str(media.get("scanType") or "").lower()
-    dimensions = re.fullmatch(r"\s*\d+\s*x\s*(\d+)\s*", resolution)
+    dimensions = re.fullmatch(r"\s*(\d+)\s*x\s*(\d+)\s*", resolution)
     if dimensions:
-        height = int(dimensions.group(1))
+        width, height = map(int, dimensions.groups())
+        tier = (file.get("quality") or {}).get("quality", {}).get("resolution")
+        # A wide crop retains its tier only with full standard width and plausible height.
+        widths = {2160: 3840, 1080: 1920, 720: 1280, 576: 720, 480: 720}
+        if tier in widths:
+            if (
+                width == widths[tier]
+                and tier * 0.7 <= height <= tier
+                and (height == tier or scan in ("progressive", "interlaced"))
+            ):
+                height = tier
+            else:
+                height = 0
     else:
         match = re.fullmatch(r"\s*(2160|1080|720|576|480)([pi])?\s*", resolution)
         height = int(match.group(1)) if match else 0
@@ -163,7 +175,6 @@ def plan_sync(
     tracking = {"movies": [], "shows": []}
     notes = [
         "Catalog identity and episode numbering require verification before writing.",
-        "Season 0 episodes are excluded pending an explicit decision.",
         "Existing owned episodes are retained when metadata changes; copies are not updated or removed.",
     ]
     movie_files = {f["id"]: f for f in inventory.movie_files if f.get("id") is not None}
@@ -210,9 +221,7 @@ def plan_sync(
             notes.append("Show has missing or ambiguous external IDs; skipped.")
             continue
         episodes = [
-            e
-            for e in inventory.episodes
-            if e.get("seriesId") == show.get("id") and e.get("seasonNumber") != 0
+            e for e in inventory.episodes if e.get("seriesId") == show.get("id")
         ]
         target_rows = [
             r

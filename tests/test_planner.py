@@ -51,7 +51,7 @@ def test_group_episodes_and_repeat_without_replacing_existing():
     )
     plan = plan_sync(data, [], [], [], [])
     assert plan.counts["library_show_copies"] == 2
-    assert plan.counts["library_episodes"] == 2
+    assert plan.counts["library_episodes"] == 3
     assert plan.tracking["shows"] == [{"ids": {"tvdb": 99}, "status": "planning"}]
     rows = [
         {
@@ -62,6 +62,7 @@ def test_group_episodes_and_repeat_without_replacing_existing():
         }
         for n in (1, 2)
     ]
+    rows.append({"show": {"ids": {"tvdb": 99}}, "season_number": 0, "number": 1})
     again = plan_sync(data, [], rows, [], [{"ids": {"tvdb": 99}}])
     assert again.library["shows"] == []
     assert again.tracking["shows"] == []
@@ -173,3 +174,37 @@ def test_episode_tvdb_conflicts_and_wrapped_rows_are_safe():
         "ids": {"tvdb": 100},
     }
     assert not plan_sync(data, [], [row], [], []).library["shows"]
+
+
+def test_cropped_resolution_uses_corroborated_quality_tier():
+    from arr2wetrakr.planner import _metadata
+
+    def resolution(dimensions, tier, scan="Progressive"):
+        return _metadata(
+            {
+                "mediaInfo": {"resolution": dimensions, "scanType": scan},
+                "quality": {"quality": {"resolution": tier}},
+            }
+        ).get("resolution")
+
+    assert resolution("1920x800", 1080) == "hd_1080p"
+    assert resolution("3840x1600", 2160) == "uhd_4k"
+    assert resolution("1920x800", 1080, "Interlaced") == "hd_1080i"
+    assert resolution("1280x800", 1080) is None
+    assert resolution("1920x400", 1080) is None
+    assert resolution("1920x800", 2160) is None
+    assert resolution("1920x800", 1080, "") is None
+    assert resolution("3840x1600", 2160, "Interlaced") is None
+    assert resolution("3840x1600", 2160, "") is None
+
+
+def test_missing_monitored_special_plans_show_and_unmonitored_does_not():
+    show = {"id": 1, "tvdbId": 99, "monitored": True}
+    special = {"seriesId": 1, "seasonNumber": 0, "episodeNumber": 4, "monitored": True}
+    assert plan_sync(
+        inventory(series=[show], episodes=[special]), [], [], [], []
+    ).tracking["shows"]
+    special["monitored"] = False
+    assert not plan_sync(
+        inventory(series=[show], episodes=[special]), [], [], [], []
+    ).tracking["shows"]
