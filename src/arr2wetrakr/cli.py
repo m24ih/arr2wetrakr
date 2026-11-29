@@ -286,6 +286,8 @@ def _sync(client, settings, apply=False, limit=None):
     # Bound both title count and serialized bytes. Pilot writes remain individual.
     batches = []
     for target, kind, row in combined:
+        if target == "library" and "id" in row:
+            row = {key: value for key, value in row.items() if key != "ids"}
         cost = 1 + sum(1 + len(season["episodes"]) for season in row.get("seasons", []))
         if cost > 200:
             raise WeTrakrError("Planned item exceeds batch limit")

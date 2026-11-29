@@ -34,7 +34,7 @@ def test_dry_run_apply_and_partial(monkeypatch):
     assert cli._sync(client, settings)["requests"] == 0
     assert client.posts == []
     assert cli._sync(client, settings, apply=True)["requests"] == 1
-    assert client.posts == [("/sync/library", {"movies": [{**item, "id": 1}]})]
+    assert client.posts == [("/sync/library", {"movies": [{"id": 1}]})]
     client = Client(failure=True)
     assert cli._sync(client, settings, apply=True)["partial_failure"] is True
 
@@ -85,12 +85,12 @@ def test_real_planner_end_to_end_and_repeat(monkeypatch):
         def post(self, path, payload):
             self.posts.append((path, payload))
             if path == "/sync/library":
-                self.movies.extend({"ids": item["ids"], "id": item["id"]} for item in payload.get("movies", []))
+                self.movies.extend({"ids": {"tmdb": item["id"]}, "id": item["id"]} for item in payload.get("movies", []))
                 for show in payload.get("shows", []):
-                    self.shows.append({"ids": show["ids"], "id": show["id"]})
+                    self.shows.append({"ids": {"tvdb": show["id"]}, "id": show["id"]})
                     for season in show["seasons"]:
                         for episode in season["episodes"]:
-                            self.episodes.append({"show": {"ids": show["ids"], "id": show["id"]}, "season_number": season["number"], "number": episode["number"]})
+                            self.episodes.append({"show": {"ids": {"tvdb": show["id"]}, "id": show["id"]}, "season_number": season["number"], "number": episode["number"]})
             else:
                 assert payload["allow_rewatch"] is False
                 for kind, row_type in (("movies", "movie"), ("shows", "show")):
