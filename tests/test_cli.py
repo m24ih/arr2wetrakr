@@ -120,3 +120,37 @@ def test_tracking_unknown_identity_fails_closed(monkeypatch):
 
     with pytest.raises(cli.WeTrakrError, match="identity"):
         cli._sync(BadClient(), SimpleNamespace(digital_source=None))
+
+
+def test_pilot_covers_four_groups_and_separates_copy_chunks(monkeypatch):
+    movie = {"ids": {"tmdb": 1}}
+    show = {"ids": {"tvdb": 2}, "copy_key": "key", "seasons": [{"number": 1, "episodes": [{"number": n} for n in range(1, 202)]}]}
+    plan = SimpleNamespace(library={"movies": [movie, {"ids": {"tmdb": 3}}], "shows": [show]}, tracking={"movies": [movie], "shows": [{"ids": {"tvdb": 2}}]}, counts={}, notes=[])
+    monkeypatch.setattr(cli, "read_inventory", lambda settings: object())
+    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: plan)
+    settings = SimpleNamespace(digital_source=None)
+    client = Client()
+    cli._sync(client, settings, apply=True, limit=4)
+    assert [(path, next(key for key in ("movies", "shows") if key in payload)) for path, payload in client.posts] == [
+        ("/sync/library", "movies"), ("/sync/library", "shows"),
+        ("/sync/tracking", "movies"), ("/sync/tracking", "shows"),
+    ]
+    client = Client()
+    cli._sync(client, settings, apply=True)
+    for path, payload in client.posts:
+        if path == "/sync/library":
+            keys = [row.get("copy_key") for row in payload.get("shows", [])]
+            assert len(keys) == len(set(keys))
+    assert sum(len(payload.get("shows", [])) for path, payload in client.posts if path == "/sync/library") == 3
+
+
+def test_noop_does_not_require_quota(monkeypatch):
+    plan = SimpleNamespace(library={"movies": [], "shows": []}, tracking={"movies": [], "shows": []}, counts={}, notes=[])
+    monkeypatch.setattr(cli, "read_inventory", lambda settings: object())
+    monkeypatch.setattr(cli, "plan_sync", lambda *args, **kwargs: plan)
+
+    class NoQuotaClient(Client):
+        def get(self, path, params=None):
+            raise AssertionError("no-op must not request quota")
+
+    assert cli._sync(NoQuotaClient(), SimpleNamespace(digital_source=None), apply=True)["requests"] == 0

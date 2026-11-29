@@ -36,6 +36,8 @@ def _ids(row):
 
 def _new_titles(plan, existing):
     """Count distinct new titles, failing closed on unresolvable identities."""
+    if not any(plan.library.values()):
+        return 0
     known = {kind: [_ids(row) for row in existing[kind]] for kind in ("movies", "shows")}
     if any(not ids for rows in known.values() for ids in rows):
         raise WeTrakrError("Cannot safely determine library quota")
@@ -121,7 +123,7 @@ def _sync(client, settings, apply=False, limit=None):
     plan = plan_sync(inventory, owned_movies, episodes, tracking["movies"], tracking["shows"], digital_source=settings.digital_source)
     summary = {"mode": "apply" if apply else "dry-run", "planned": plan.counts, "notes": len(plan.notes), "requests": 0, "partial_failure": False}
     new_titles = _new_titles(plan, existing)
-    usage = client.get("/account/plan-usage")
+    usage = client.get("/account/plan-usage") if any(plan.library.values()) or any(plan.tracking.values()) else {}
     features = usage.get("features", []) if isinstance(usage, dict) else []
     quotas = [f for f in features if isinstance(f, dict) and f.get("key") == "library_titles"]
     summary["quota"] = {"new_titles": new_titles}
@@ -131,19 +133,22 @@ def _sync(client, settings, apply=False, limit=None):
         return summary
     library_items = list(_items(plan.library))
     tracking_items = list(_items(plan.tracking))
-    # Pilot limit bounds top-level writes; a show item contains at most 100 episodes.
-    combined = []
-    while library_items or tracking_items:
-        if library_items:
-            kind, row = library_items.pop(0)
-            combined.append(("library", kind, row))
-        if tracking_items:
-            kind, row = tracking_items.pop(0)
-            combined.append(("tracking", kind, row))
+    # A pilot alternates among the four behaviors before taking a second item.
     if limit is not None:
-        combined = combined[:limit]
+        groups = [
+            [("library", kind, row) for kind, row in library_items if kind == "movies"],
+            [("library", kind, row) for kind, row in library_items if kind == "shows"],
+            [("tracking", kind, row) for kind, row in tracking_items if kind == "movies"],
+            [("tracking", kind, row) for kind, row in tracking_items if kind == "shows"],
+        ]
+        combined = []
+        while any(groups) and len(combined) < limit:
+            for group in groups:
+                if group and len(combined) < limit:
+                    combined.append(group.pop(0))
     else:
-        combined.sort(key=lambda item: item[0])
+        combined = [("library", kind, row) for kind, row in library_items]
+        combined += [("tracking", kind, row) for kind, row in tracking_items]
     selected = {"movies": [], "shows": []}
     for target, kind, row in combined:
         if target == "library":
@@ -158,7 +163,8 @@ def _sync(client, settings, apply=False, limit=None):
         cost = 1 + sum(1 + len(season["episodes"]) for season in row.get("seasons", []))
         if cost > 200:
             raise WeTrakrError("Planned item exceeds batch limit")
-        if limit is not None or not batches or batches[-1][0] != target:
+        duplicate_key = bool(batches and target == "library" and kind == "shows" and row.get("copy_key") and any(item.get("copy_key") == row["copy_key"] for item in batches[-1][1]["shows"]))
+        if limit is not None or not batches or batches[-1][0] != target or duplicate_key:
             batches.append((target, {"movies": [], "shows": []}, 0))
         batch_target, payload, size = batches[-1]
         payload[kind].append(row)
