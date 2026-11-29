@@ -9,10 +9,26 @@ from pathlib import Path
 
 ID_TTL = 30 * 86400
 MISSING_TTL = 86400
+SHOW_EPISODES_TTL = 86400
+
+
+def _valid_episodes(value):
+    return (
+        isinstance(value, list)
+        and all(
+            isinstance(pair, list)
+            and len(pair) == 2
+            and type(pair[0]) is int
+            and type(pair[1]) is int
+            and pair[0] >= 0
+            and pair[1] >= 0
+            for pair in value
+        )
+    )
 
 
 def _valid_value(value):
-    return (type(value) is int and value > 0) or value == "missing"
+    return (type(value) is int and value > 0) or value == "missing" or _valid_episodes(value)
 
 
 def _valid_ts(ts):
@@ -20,7 +36,11 @@ def _valid_ts(ts):
 
 
 def _ttl(value):
-    return MISSING_TTL if value == "missing" else ID_TTL
+    if value == "missing":
+        return MISSING_TTL
+    if isinstance(value, list):
+        return SHOW_EPISODES_TTL
+    return ID_TTL
 
 
 def _write(path, data):
@@ -94,6 +114,28 @@ class CatalogCache:
         if not _valid_value(value):
             return
         self._entries[self._key(kind, source, external_id)] = {
+            "value": value,
+            "ts": float(self._now()),
+        }
+        self._dirty = True
+
+    def get_show_episodes(self, show_id):
+        key = f"show_episodes:{show_id}"
+        entry = self._entries.get(key)
+        if entry is None:
+            return (False, None)
+        value = entry["value"]
+        if not _valid_episodes(value) or float(self._now()) - entry["ts"] >= SHOW_EPISODES_TTL:
+            del self._entries[key]
+            return (False, None)
+        return (True, {(pair[0], pair[1]) for pair in value})
+
+    def set_show_episodes(self, show_id, episodes):
+        pairs = sorted({(s, e) for s, e in episodes})
+        value = [[s, e] for s, e in pairs]
+        if not _valid_episodes(value):
+            return
+        self._entries[f"show_episodes:{show_id}"] = {
             "value": value,
             "ts": float(self._now()),
         }

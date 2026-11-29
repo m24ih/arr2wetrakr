@@ -106,3 +106,20 @@ def test_cache_refresh_ignores_existing_entries(tmp_path):
     reloaded = CatalogCache(token_path, now=lambda: 200.0)
     assert reloaded.get("movies", "tmdb", "1") == (False, None)
     assert reloaded.get("movies", "tmdb", "2") == (True, 66)
+
+
+def test_cache_show_episodes_ttl_and_persistence(tmp_path):
+    token_path = tmp_path / "tokens.json"
+    clock = [5000.0]
+    cache = CatalogCache(token_path, now=lambda: clock[0])
+    assert cache.get_show_episodes(1392626) == (False, None)
+
+    cache.set_show_episodes(1392626, {(6, 1), (6, 2), (6, 24)})
+    assert cache.get_show_episodes(1392626) == (True, {(6, 1), (6, 2), (6, 24)})
+    cache.save()
+
+    reloaded = CatalogCache(token_path, now=lambda: clock[0] + MISSING_TTL - 1)
+    assert reloaded.get_show_episodes(1392626) == (True, {(6, 1), (6, 2), (6, 24)})
+
+    expired = CatalogCache(token_path, now=lambda: clock[0] + MISSING_TTL)
+    assert expired.get_show_episodes(1392626) == (False, None)

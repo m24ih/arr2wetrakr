@@ -202,6 +202,45 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
             if not isinstance(episode, dict) or not isinstance(show, dict) or type(show.get("id")) is not int or show["id"] <= 0 or type(episode.get("season_number")) is not int or type(episode.get("number")) is not int:
                 raise WeTrakrError("Library episode response lacks valid episode identity")
             owned.add((show["id"], episode["season_number"], episode["number"]))
+    episode_catalog = {}
+
+    def show_episodes(canonical):
+        if canonical in episode_catalog:
+            return episode_catalog[canonical]
+        if catalog_cache is not None:
+            hit, cached = catalog_cache.get_show_episodes(canonical)
+            if hit:
+                if cache_stats is not None:
+                    cache_stats["hits"] += 1
+                episode_catalog[canonical] = cached
+                return cached
+        if cache_stats is not None:
+            cache_stats["misses"] += 1
+        try:
+            detail = client.get(f"/shows/{canonical}", {"append": "seasons,episodes"})
+        except WeTrakrError as exc:
+            if exc.status == 404:
+                episode_catalog[canonical] = None
+                return None
+            raise
+        if not isinstance(detail, dict) or not isinstance(detail.get("seasons"), list):
+            episode_catalog[canonical] = None
+            return None
+        valid = set()
+        for season in detail["seasons"]:
+            if not isinstance(season, dict) or type(season.get("number")) is not int:
+                continue
+            eps = season.get("episodes")
+            if not isinstance(eps, list):
+                continue
+            for ep in eps:
+                if isinstance(ep, dict) and type(ep.get("number")) is int:
+                    valid.add((season["number"], ep["number"]))
+        if catalog_cache is not None:
+            catalog_cache.set_show_episodes(canonical, valid)
+        episode_catalog[canonical] = valid
+        return valid
+
     selected_shows = []
     for row in plan.library["shows"]:
         canonical = resolve(row, "shows")
@@ -215,12 +254,13 @@ def _canonical_filter(client, plan, tracking, owned_movies, owned_episodes, all_
         if canonical is None or (existing_key and not managed_owned):
             skipped["library_episodes"] += count
             continue
+        valid_eps = show_episodes(canonical)
         seasons = []
         for season in row["seasons"]:
             remaining = []
             for episode in season["episodes"]:
                 identity = (canonical, season["number"], episode["number"])
-                if identity in owned:
+                if identity in owned or (valid_eps is not None and (season["number"], episode["number"]) not in valid_eps):
                     skipped["library_episodes"] += 1
                 else:
                     remaining.append(episode)

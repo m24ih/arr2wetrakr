@@ -16,6 +16,8 @@ class Client:
     def get(self, path, params=None):
         if path.startswith("/media/external/"):
             return {"id": int(path.rsplit("/", 1)[-1]), "type": params["type"]}
+        if path.startswith("/shows/"):
+            return {}
         assert path == "/account/plan-usage"
         return {"features": [{"key": "library_titles", "used": 0, "limit": 100}]}
 
@@ -227,6 +229,8 @@ def test_canonical_protection_and_unresolved_candidates():
 def test_library_episode_canonical_alias_and_copy_key():
     class Resolver(Client):
         def get(self, path, params=None):
+            if path.startswith("/shows/"):
+                return {}
             if path.endswith("/404"):
                 raise cli.WeTrakrError("missing", 404)
             return {"id": 44, "type": params["type"]}
@@ -255,6 +259,8 @@ def test_quota_matches_canonical_alias():
 def test_incremental_owned_managed_copy_preserves_fields():
     class Resolver(Client):
         def get(self, path, params=None):
+            if path.startswith("/shows/"):
+                return {}
             return {"id": 44, "type": params["type"]}
 
     key = "arr2wetrakr:show:tvdb:7:abc"
@@ -304,3 +310,21 @@ def test_sync_catalog_cache_reuses_and_refreshes(monkeypatch, tmp_path):
     assert refreshed["cache"]["misses"] == 2
     assert refreshed["cache"]["hits"] == 0
     assert len(external_calls) == 2
+
+
+def test_filters_episodes_missing_from_wetrakr_catalog(tmp_path):
+    class ShowCatalogClient(Client):
+        def get(self, path, params=None):
+            if path == "/shows/7":
+                assert params == {"append": "seasons,episodes"}
+                return {"seasons": [{"number": 6, "episodes": [{"number": 2}, {"number": 24}]}]}
+            return super().get(path, params)
+
+    plan = SimpleNamespace(
+        library={"movies": [], "shows": [{"ids": {"tvdb": 7}, "copy_key": "arr2wetrakr:show:tvdb:7:abc", "new_copy": True, "seasons": [{"number": 6, "episodes": [{"number": 2}, {"number": 25}, {"number": 26}]}]}]},
+        tracking={"movies": [], "shows": []},
+        counts={},
+    )
+    skipped = cli._canonical_filter(ShowCatalogClient(), plan, {"movies": [], "shows": []}, [], [], [])
+    assert skipped["library_episodes"] == 2
+    assert plan.library["shows"] == [{"ids": {"tvdb": 7}, "id": 7, "copy_key": "arr2wetrakr:show:tvdb:7:abc", "new_copy": True, "seasons": [{"number": 6, "episodes": [{"number": 2}]}]}]
