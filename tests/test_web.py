@@ -53,6 +53,11 @@ class FakeWeTrakr:
         notify("https://wetrakr.com/activate", "WTRK-8492")
         time.sleep(0.05)
 
+    def logout(self):
+        self.token = None
+        if hasattr(self, "on_logout"):
+            self.on_logout()
+
 
 class FakeRecorder:
     def __init__(self, client, token_path):
@@ -193,3 +198,80 @@ def test_targeted_webhooks_and_secret(tmp_path):
     )
     assert s_res.status_code == 200
     assert show_calls == [(81189, 1, 1, True)]
+
+
+def test_logout_and_per_account_arr_profiles(tmp_path, monkeypatch):
+    active_account = {"id": 1143, "username": "AccountOne"}
+    logged_out = []
+
+    class MultiAccountWeTrakr(FakeWeTrakr):
+        def get(self, path, params=None):
+            if path == "/account/settings":
+                return {
+                    "id": active_account["id"],
+                    "info": {"username": active_account["username"]},
+                    "images": {},
+                    "plan": "free",
+                }
+            return super().get(path, params)
+
+        def logout(self):
+            logged_out.append(active_account["id"])
+            self.token = None
+
+    monkeypatch.setattr(
+        "arr2wetrakr.web.check_arr_health",
+        lambda s: {
+            "radarr": {"configured": s.has_radarr, "ok": s.has_radarr, "version": "5.10" if s.has_radarr else None, "error": None},
+            "sonarr": {"configured": s.has_sonarr, "ok": s.has_sonarr, "version": "4.0.9" if s.has_sonarr else None, "error": None},
+        },
+    )
+
+    settings = _make_settings(tmp_path, radarr_url=None, radarr_api_key=None, sonarr_url=None, sonarr_api_key=None, require_arr=False)
+    app = create_app(settings, client_factory=MultiAccountWeTrakr)
+    client = TestClient(app)
+
+    # Save Server A under Account 1
+    res1 = client.post("/api/config", json={
+        "radarr_url": "http://server-a:7878",
+        "radarr_api_key": "key-a",
+        "sonarr_url": "",
+        "digital_source": "plex",
+    })
+    assert res1.status_code == 200
+    cfg1 = res1.json()["config"]
+    assert cfg1["radarr_url"] == "http://server-a:7878"
+    assert cfg1["radarr_has_key"] is True
+    assert cfg1["source"] == "profile"
+    assert "key-a" not in res1.text
+
+    # Test connection without saving
+    test_res = client.post("/api/config/test", json={"radarr_url": "http://server-a:7878", "sonarr_url": "http://s:8989", "sonarr_api_key": "k"})
+    assert test_res.status_code == 200
+    assert test_res.json()["health"]["sonarr"]["ok"] is True
+
+    # Logout and switch to Account 2
+    assert client.post("/api/logout").json() == {"ok": True}
+    assert logged_out == [1143]
+
+    active_account["id"] = 2222
+    active_account["username"] = "AccountTwo"
+
+    # Account 2 has no profile yet -> falls back to empty env
+    cfg2_init = client.get("/api/config").json()
+    assert cfg2_init["source"] == "env"
+    assert cfg2_init["radarr_url"] == ""
+
+    # Save Server B under Account 2
+    res2 = client.post("/api/config", json={
+        "radarr_url": "http://server-b:7878",
+        "radarr_api_key": "key-b",
+    })
+    assert res2.status_code == 200
+    assert res2.json()["config"]["radarr_url"] == "http://server-b:7878"
+
+    # Switch back to Account 1 -> Server A is still remembered
+    active_account["id"] = 1143
+    cfg1_back = client.get("/api/config").json()
+    assert cfg1_back["radarr_url"] == "http://server-a:7878"
+    assert cfg1_back["digital_source"] == "plex"

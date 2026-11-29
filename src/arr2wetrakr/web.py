@@ -10,13 +10,19 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from arr2wetrakr.arr import InventoryError
+from arr2wetrakr.arr import InventoryError, check_arr_health
 from arr2wetrakr.cache import CatalogCache
 from arr2wetrakr.cli import _collect_status, _lock, _sync
 from arr2wetrakr.config import Settings
 from arr2wetrakr.journal import Recorder, list_runs, undo
+from arr2wetrakr.profiles import (
+    ProfileStore,
+    build_settings_with_overrides,
+    resolve_settings,
+    safe_config_view,
+)
 from arr2wetrakr.scheduler import SyncScheduler
 from arr2wetrakr.targeted import sync_movie, sync_show_episodes
 from arr2wetrakr.wetrakr import WeTrakr, WeTrakrError
@@ -33,6 +39,16 @@ class SyncRequest(BaseModel):
 
 class UndoRequest(BaseModel):
     apply: bool = False
+
+
+class ArrConfigRequest(BaseModel):
+    radarr_url: str = ""
+    radarr_api_key: str | None = None
+    clear_radarr: bool = False
+    sonarr_url: str = ""
+    sonarr_api_key: str | None = None
+    clear_sonarr: bool = False
+    digital_source: str | None = None
 
 
 class _DeviceLoginManager:
@@ -127,12 +143,20 @@ class _SonarrDebouncer:
         with _lock(self.settings.token_path), self.client_factory(self.settings, self.settings.token_path) as client:
             if not client.token:
                 raise WeTrakrError("WeTrakr login required")
+            account_id: int | None = None
+            try:
+                acct = client.get("/account/settings")
+                if isinstance(acct, dict) and type(acct.get("id")) is int and acct["id"] > 0:
+                    account_id = acct["id"]
+            except WeTrakrError:
+                pass
+            effective, _ = resolve_settings(self.settings, ProfileStore(self.settings.token_path), account_id)
             cache = CatalogCache(self.settings.token_path)
             recorder = self.recorder_factory(client, self.settings.token_path)
             try:
                 return self.sync_show_fn(
                     client,
-                    self.settings,
+                    effective,
                     show,
                     episodes,
                     episode_files=episode_files,
@@ -254,6 +278,52 @@ def create_app(
         if not secrets.compare_digest(provided, expected):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook secret")
 
+    store = ProfileStore(settings.token_path)
+
+    def _active_context(client) -> tuple[Settings, str, int | None]:
+        account_id: int | None = None
+        if client.token:
+            try:
+                account = client.get("/account/settings")
+                if isinstance(account, dict) and type(account.get("id")) is int and account["id"] > 0:
+                    account_id = account["id"]
+            except WeTrakrError:
+                pass
+        effective, source = resolve_settings(settings, store, account_id)
+        return effective, source, account_id
+
+    def _build_candidate_settings(body: ArrConfigRequest, current: Settings) -> Settings:
+        r_url = None if body.clear_radarr else (body.radarr_url.strip() or None)
+        if body.clear_radarr or not r_url:
+            r_key = None
+        elif body.radarr_api_key and body.radarr_api_key.strip():
+            r_key = body.radarr_api_key.strip()
+        elif current.radarr_api_key:
+            r_key = current.radarr_api_key.get_secret_value()
+        else:
+            r_key = None
+
+        s_url = None if body.clear_sonarr else (body.sonarr_url.strip() or None)
+        if body.clear_sonarr or not s_url:
+            s_key = None
+        elif body.sonarr_api_key and body.sonarr_api_key.strip():
+            s_key = body.sonarr_api_key.strip()
+        elif current.sonarr_api_key:
+            s_key = current.sonarr_api_key.get_secret_value()
+        else:
+            s_key = None
+
+        digital = body.digital_source.strip() if body.digital_source and body.digital_source.strip() else None
+        return build_settings_with_overrides(
+            settings,
+            radarr_url=r_url,
+            radarr_api_key=r_key,
+            sonarr_url=s_url,
+            sonarr_api_key=s_key,
+            digital_source=digital,
+            require_arr=False,
+        )
+
     @app.get("/health")
     def health():
         return {"ok": True, "version": version("arr2wetrakr")}
@@ -267,7 +337,9 @@ def create_app(
     def api_status():
         try:
             with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
-                data = status_fn(client, settings)
+                effective, source, account_id = _active_context(client)
+                data = status_fn(client, effective)
+                data["config"] = safe_config_view(effective, source, account_id)
         except (WeTrakrError, OSError) as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from None
         data["scheduler"] = {
@@ -288,10 +360,13 @@ def create_app(
             raise HTTPException(status_code=400, detail="limit must be positive")
         try:
             with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
+                effective, _, _ = _active_context(client)
+                if not effective.has_radarr and not effective.has_sonarr:
+                    raise HTTPException(status_code=400, detail="Configure Radarr or Sonarr in Connect & Setup first")
                 recorder = recorder_factory(client, settings.token_path) if body.apply else None
                 return sync_fn(
                     client,
-                    settings,
+                    effective,
                     apply=body.apply,
                     limit=body.limit,
                     recorder=recorder,
@@ -321,6 +396,62 @@ def create_app(
     def api_login_status():
         return login_manager.status()
 
+    @app.post("/api/logout", dependencies=[Depends(require_web_auth)])
+    def api_logout():
+        try:
+            with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
+                client.logout()
+            with login_manager._lock:
+                login_manager._state = {"status": "idle", "user_code": None, "verification_url": None, "error": None}
+            return {"ok": True}
+        except (WeTrakrError, OSError) as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from None
+
+    @app.get("/api/config", dependencies=[Depends(require_web_auth)])
+    def api_get_config():
+        try:
+            with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
+                effective, source, account_id = _active_context(client)
+                return safe_config_view(effective, source, account_id)
+        except (WeTrakrError, OSError) as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from None
+
+    @app.post("/api/config/test", dependencies=[Depends(require_web_auth)])
+    def api_test_config(body: ArrConfigRequest):
+        try:
+            with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
+                effective, _, _ = _active_context(client)
+            candidate = _build_candidate_settings(body, effective)
+            return {"health": check_arr_health(candidate)}
+        except ValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @app.post("/api/config", dependencies=[Depends(require_web_auth)])
+    def api_save_config(body: ArrConfigRequest):
+        try:
+            with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
+                effective, _, account_id = _active_context(client)
+                candidate = _build_candidate_settings(body, effective)
+                profile_key = str(account_id) if account_id is not None else "default"
+                store.set(
+                    profile_key,
+                    {
+                        "radarr_url": str(candidate.radarr_url).rstrip("/") if candidate.radarr_url else None,
+                        "radarr_api_key": candidate.radarr_api_key.get_secret_value() if candidate.radarr_api_key else None,
+                        "sonarr_url": str(candidate.sonarr_url).rstrip("/") if candidate.sonarr_url else None,
+                        "sonarr_api_key": candidate.sonarr_api_key.get_secret_value() if candidate.sonarr_api_key else None,
+                        "digital_source": candidate.digital_source,
+                    },
+                )
+            return {
+                "config": safe_config_view(candidate, "profile", account_id),
+                "health": check_arr_health(candidate),
+            }
+        except ValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from None
+
     @app.post("/webhook/radarr", dependencies=[Depends(require_webhook_secret)])
     async def webhook_radarr(request: Request):
         payload = await request.json()
@@ -339,12 +470,13 @@ def create_app(
             with _lock(settings.token_path), client_factory(settings, settings.token_path) as client:
                 if not client.token:
                     raise HTTPException(status_code=401, detail="WeTrakr login required")
+                effective, _, _ = _active_context(client)
                 cache = CatalogCache(settings.token_path)
                 recorder = recorder_factory(client, settings.token_path)
                 try:
                     return sync_movie_fn(
                         client,
-                        settings,
+                        effective,
                         movie,
                         movie_file=movie_file,
                         apply=True,

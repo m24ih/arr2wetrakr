@@ -137,6 +137,19 @@ class WeTrakr:
         self._check(response)
         self._save_token(self._body(response))
 
+    def logout(self):
+        """Revoke the current refresh token if possible and remove the local token file."""
+        if self.token and self.token.get("refresh_token"):
+            try:
+                self._api("POST", "/oauth/logout", payload={"refresh_token": self.token["refresh_token"]})
+            except WeTrakrError:
+                pass
+        try:
+            self.token_path.unlink(missing_ok=True)
+        except OSError:
+            raise WeTrakrError("Cannot remove WeTrakr token store") from None
+        self.token = None
+
     def login(self, notify):
         response = self._request("POST", "/oauth/device/code", payload={"client_id": self.client_id})
         self._check(response)

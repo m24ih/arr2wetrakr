@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     web_auth_password: SecretStr | None = None
     webhook_secret: SecretStr | None = None
     webhook_debounce_seconds: float = Field(default=30.0, ge=0)
+    require_arr: bool = Field(default=True, exclude=True)
 
     @field_validator("sync_interval_hours", mode="before")
     @classmethod
@@ -98,7 +99,7 @@ class Settings(BaseSettings):
         if bool(self.sonarr_url) != bool(sonarr_key):
             raise ValueError("Both sonarr_url and sonarr_api_key must be set together")
 
-        if not self.has_radarr and not self.has_sonarr:
+        if self.require_arr and not self.has_radarr and not self.has_sonarr:
             raise ValueError("At least one of Radarr or Sonarr must be configured")
         return self
 

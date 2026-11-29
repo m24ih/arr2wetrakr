@@ -669,7 +669,7 @@ def main() -> int:
     if args.command == "serve" and args.port is not None and not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
     try:
-        settings = Settings()
+        settings = Settings(require_arr=False) if args.command == "serve" else Settings()
         if args.command == "check-config":
             print("Configuration is valid.")
             return 0

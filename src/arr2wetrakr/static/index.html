@@ -254,6 +254,30 @@
       color: var(--muted);
       margin-top: 14px;
     }
+    .field { margin-bottom: 12px; }
+    .field label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .field input[type="text"],
+    .field input[type="url"],
+    .field input[type="password"] {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-family: var(--mono);
+    }
+    .field input:focus { outline: none; border-color: var(--emerald); }
+    .clear-chk { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; cursor: pointer; }
     .log-strip {
       margin-top: 14px;
       padding: 10px 14px;
@@ -385,21 +409,29 @@
       <div class="topbar">
         <h1>Connect &amp; Setup</h1>
       </div>
-      <div class="grid-2">
+      <div class="grid-2" style="margin-bottom:16px">
         <div class="card">
-          <div class="card-title">Connect WeTrakr Account <span class="pill" id="login-pill">Idle</span></div>
-          <p style="font-size:13px;color:var(--muted);margin-top:0">
+          <div class="card-title">WeTrakr Account <span class="pill" id="login-pill">Checking...</span></div>
+          <div id="connect-wt-profile" class="profile-row hidden">
+            <div id="connect-wt-avatar" class="avatar">?</div>
+            <div>
+              <div style="font-weight:700;font-size:15px" id="connect-wt-user">—</div>
+              <div class="mono" id="connect-wt-plan">—</div>
+            </div>
+          </div>
+          <p id="connect-wt-desc" style="font-size:13px;color:var(--muted);margin-top:0">
             Authorize this instance using your WeTrakr account via Device Flow. Sync requests count against your own daily quota.
           </p>
           <div id="login-code-area" class="hidden">
             <div class="code-box" id="login-code">----</div>
             <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
-              <button class="btn" onclick="copyText(document.getElementById('login-code').textContent)">Copy Code</button>
+              <button class="btn" onclick="copyText(document.getElementById('login-code').textContent, this)">Copy Code</button>
               <a class="btn btn-primary" id="login-link" href="https://wetrakr.com/activate" target="_blank" rel="noopener">Open wetrakr.com/activate ↗</a>
             </div>
           </div>
-          <div style="margin-top:14px">
+          <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
             <button class="btn btn-primary" id="btn-login-start" onclick="startLogin()">Start Device Login</button>
+            <button class="btn btn-danger hidden" id="btn-logout" onclick="logoutWeTrakr()">Log Out / Switch Account</button>
           </div>
           <div class="banner">
             Safe one-way sync: existing WeTrakr copies and tracking statuses are never deleted or overwritten.
@@ -407,21 +439,62 @@
         </div>
 
         <div class="card">
-          <div class="card-title">Targeted Webhooks</div>
-          <p style="font-size:13px;color:var(--muted);margin-top:0">
-            Add these endpoints in Radarr / Sonarr (<em>Settings → Connect → Webhook</em>) on <strong>On Import</strong> and <strong>On Upgrade</strong>. Only the downloaded movie or episodes are synced.
-          </p>
-          <div class="svc-row">
-            <span>Radarr Webhook</span>
+          <div class="card-title">Radarr &amp; Sonarr Connections <span class="pill" id="cfg-source-pill">Env</span></div>
+          <div class="field">
+            <label>
+              <span>Radarr URL <span class="pill" id="cfg-radarr-health" style="padding:2px 7px;font-size:11px">—</span></span>
+              <span class="clear-chk"><input type="checkbox" id="cfg-clear-radarr" /> Clear</span>
+            </label>
+            <input type="url" id="cfg-radarr-url" placeholder="http://localhost:7878" />
+          </div>
+          <div class="field">
+            <label><span>Radarr API Key</span></label>
+            <input type="password" id="cfg-radarr-key" placeholder="Enter Radarr API key" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label>
+              <span>Sonarr URL <span class="pill" id="cfg-sonarr-health" style="padding:2px 7px;font-size:11px">—</span></span>
+              <span class="clear-chk"><input type="checkbox" id="cfg-clear-sonarr" /> Clear</span>
+            </label>
+            <input type="url" id="cfg-sonarr-url" placeholder="http://localhost:8989" />
+          </div>
+          <div class="field">
+            <label><span>Sonarr API Key</span></label>
+            <input type="password" id="cfg-sonarr-key" placeholder="Enter Sonarr API key" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label><span>Digital Source (optional)</span></label>
+            <input type="text" id="cfg-digital-source" placeholder="plex / jellyfin / emby" />
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
+            <button class="btn" id="btn-cfg-test" onclick="testArrConfig()">Test Connection</button>
+            <button class="btn btn-primary" id="btn-cfg-save" onclick="saveArrConfig()">Save for This Account</button>
+          </div>
+          <div class="mono" id="cfg-feedback" style="margin-top:10px"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Targeted Webhooks</div>
+        <p style="font-size:13px;color:var(--muted);margin-top:0">
+          Add these endpoints in Radarr / Sonarr (<em>Settings → Connect → Webhook</em>) on <strong>On Import</strong> and <strong>On Upgrade</strong>. Only the downloaded movie or episodes are synced.
+        </p>
+        <div class="svc-row">
+          <span>Radarr Webhook</span>
+          <span style="display:flex;align-items:center;gap:8px">
             <span class="mono" id="wh-radarr">/webhook/radarr</span>
-          </div>
-          <div class="svc-row">
-            <span>Sonarr Webhook</span>
+            <button class="btn" style="padding:3px 8px;font-size:11px" onclick="copyText(document.getElementById('wh-radarr').textContent, this)">Copy</button>
+          </span>
+        </div>
+        <div class="svc-row">
+          <span>Sonarr Webhook</span>
+          <span style="display:flex;align-items:center;gap:8px">
             <span class="mono" id="wh-sonarr">/webhook/sonarr</span>
-          </div>
-          <div class="banner" id="wh-secret-note">
-            Tip: set <code>WEBHOOK_SECRET</code> in <code>.env</code> and pass it via <code>X-Webhook-Secret</code> header.
-          </div>
+            <button class="btn" style="padding:3px 8px;font-size:11px" onclick="copyText(document.getElementById('wh-sonarr').textContent, this)">Copy</button>
+          </span>
+        </div>
+        <div class="banner" id="wh-secret-note">
+          Tip: set <code>WEBHOOK_SECRET</code> in <code>.env</code> and pass it via <code>X-Webhook-Secret</code> header.
         </div>
       </div>
     </section>
@@ -475,30 +548,125 @@
       document.getElementById('status-log').textContent = msg;
     }
 
-    function copyText(text) {
-      navigator.clipboard?.writeText(text);
-      setLog('Copied: ' + text);
+    function copyText(text, btnEl) {
+      const val = String(text ?? '').trim();
+      const finish = (ok) => {
+        setLog(ok ? 'Copied: ' + val : 'Copy failed — please copy manually: ' + val);
+        if (ok && btnEl) {
+          const orig = btnEl.dataset.origText || btnEl.textContent;
+          btnEl.dataset.origText = orig;
+          btnEl.textContent = 'Copied ✓';
+          setTimeout(() => { btnEl.textContent = orig; }, 1800);
+        }
+      };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(val).then(() => finish(true)).catch(() => fallbackCopy(val, finish));
+      } else {
+        fallbackCopy(val, finish);
+      }
+    }
+
+    function fallbackCopy(val, cb) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = val;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, val.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        cb(Boolean(ok));
+      } catch (_e) {
+        cb(false);
+      }
     }
 
     function escapeHtml(s) {
       return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
-    function renderAvatar(acct) {
-      const wrap = document.getElementById('wt-avatar-wrap');
+    function renderAvatar(acct, elId = 'wt-avatar-wrap') {
+      const wrap = document.getElementById(elId);
+      if (!wrap) return;
       if (acct && acct.avatar_url) {
-        wrap.outerHTML = `<img id="wt-avatar-wrap" class="avatar" src="${escapeHtml(acct.avatar_url)}" alt="avatar" />`;
+        wrap.outerHTML = `<img id="${elId}" class="avatar" src="${escapeHtml(acct.avatar_url)}" alt="avatar" />`;
       } else {
         const ch = (acct && acct.username ? acct.username[0] : '?').toUpperCase();
-        wrap.outerHTML = `<div id="wt-avatar-wrap" class="avatar">${escapeHtml(ch)}</div>`;
+        wrap.outerHTML = `<div id="${elId}" class="avatar">${escapeHtml(ch)}</div>`;
       }
     }
 
     function setSvcPill(id, svc) {
       const el = document.getElementById(id);
+      if (!el) return;
       if (!svc.configured) { el.className = 'pill'; el.textContent = 'Not configured'; }
       else if (svc.ok) { el.className = 'pill ok'; el.textContent = 'OK' + (svc.version ? ' v' + svc.version : ''); }
       else { el.className = 'pill err'; el.textContent = 'Error'; }
+    }
+
+    function applyConfigToForm(cfg, arrHealth, acct) {
+      if (!cfg) return;
+      document.getElementById('cfg-radarr-url').value = cfg.radarr_url || '';
+      document.getElementById('cfg-radarr-key').value = '';
+      document.getElementById('cfg-radarr-key').placeholder = cfg.radarr_has_key ? 'Saved (leave blank to keep)' : 'Enter Radarr API key';
+      document.getElementById('cfg-clear-radarr').checked = false;
+
+      document.getElementById('cfg-sonarr-url').value = cfg.sonarr_url || '';
+      document.getElementById('cfg-sonarr-key').value = '';
+      document.getElementById('cfg-sonarr-key').placeholder = cfg.sonarr_has_key ? 'Saved (leave blank to keep)' : 'Enter Sonarr API key';
+      document.getElementById('cfg-clear-sonarr').checked = false;
+
+      document.getElementById('cfg-digital-source').value = cfg.digital_source || '';
+
+      const srcPill = document.getElementById('cfg-source-pill');
+      if (cfg.source === 'profile') {
+        const who = acct && acct.username ? '@' + acct.username : 'this account';
+        srcPill.className = 'pill ok';
+        srcPill.textContent = 'Saved for ' + who;
+      } else {
+        srcPill.className = 'pill';
+        srcPill.textContent = 'Using .env defaults';
+      }
+      if (arrHealth) {
+        setSvcPill('cfg-radarr-health', arrHealth.radarr);
+        setSvcPill('cfg-sonarr-health', arrHealth.sonarr);
+      }
+    }
+
+    function syncConnectAccountCard(wt) {
+      const pill = document.getElementById('login-pill');
+      const startBtn = document.getElementById('btn-login-start');
+      const logoutBtn = document.getElementById('btn-logout');
+      const prof = document.getElementById('connect-wt-profile');
+      const desc = document.getElementById('connect-wt-desc');
+      const codeArea = document.getElementById('login-code-area');
+
+      if (wt && wt.logged_in && wt.ok) {
+        const acct = wt.account || {};
+        pill.className = 'pill ok';
+        pill.textContent = 'Connected';
+        prof.classList.remove('hidden');
+        document.getElementById('connect-wt-user').textContent = acct.display_name || acct.username || 'Connected';
+        document.getElementById('connect-wt-plan').textContent = (acct.username ? '@' + acct.username : '') + (acct.plan ? ' • ' + acct.plan : '');
+        renderAvatar(acct, 'connect-wt-avatar');
+        desc.textContent = 'Signed in. You can switch accounts at any time; each WeTrakr account keeps its own Radarr/Sonarr profile.';
+        startBtn.classList.add('hidden');
+        codeArea.classList.add('hidden');
+        logoutBtn.classList.remove('hidden');
+      } else {
+        prof.classList.add('hidden');
+        logoutBtn.classList.add('hidden');
+        startBtn.classList.remove('hidden');
+        desc.textContent = 'Authorize this instance using your WeTrakr account via Device Flow. Sync requests count against your own daily quota.';
+        if (!loginTimer) {
+          pill.className = wt && wt.logged_in ? 'pill err' : 'pill warn';
+          pill.textContent = wt && wt.logged_in ? (wt.error || 'Error') : 'Not logged in';
+        }
+      }
     }
 
     async function loadStatus() {
@@ -515,6 +683,8 @@
           wtPill.className = 'pill warn'; wtPill.textContent = 'Not logged in';
           document.getElementById('wt-user').textContent = 'Connect WeTrakr';
           document.getElementById('wt-plan').textContent = 'Go to Connect & Setup';
+          document.getElementById('wt-quota-text').textContent = '—';
+          document.getElementById('wt-quota-bar').style.width = '0%';
           renderAvatar(null);
         } else if (wt.ok) {
           wtPill.className = 'pill ok'; wtPill.textContent = 'Connected';
@@ -531,6 +701,9 @@
           wtPill.className = 'pill err'; wtPill.textContent = 'Error';
           document.getElementById('wt-user').textContent = wt.error || 'Auth error';
         }
+
+        syncConnectAccountCard(wt);
+        applyConfigToForm(data.config, data.arr, wt.account);
 
         document.getElementById('cache-ids').textContent = data.cache?.ids ?? 0;
         document.getElementById('cache-shows').textContent = data.cache?.show_episodes ?? 0;
@@ -631,16 +804,85 @@
     function updateLoginUi(st) {
       const pill = document.getElementById('login-pill');
       const area = document.getElementById('login-code-area');
+      const startBtn = document.getElementById('btn-login-start');
       if (st.status === 'pending') {
         pill.className = 'pill warn'; pill.textContent = 'Waiting for approval';
         area.classList.remove('hidden');
+        startBtn.classList.add('hidden');
         document.getElementById('login-code').textContent = st.user_code || '----';
         document.getElementById('login-link').href = st.verification_url || 'https://wetrakr.com/activate';
       } else if (st.status === 'connected') {
         pill.className = 'pill ok'; pill.textContent = 'Connected';
         area.classList.add('hidden');
+        loginTimer = null;
       } else if (st.status === 'error' || st.status === 'expired') {
         pill.className = 'pill err'; pill.textContent = st.error || st.status;
+        startBtn.classList.remove('hidden');
+        loginTimer = null;
+      }
+    }
+
+    async function logoutWeTrakr() {
+      const btn = document.getElementById('btn-logout');
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/logout', { method: 'POST' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        setLog('Logged out of WeTrakr.');
+        await loadStatus();
+      } catch (err) {
+        setLog('Logout failed: ' + err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function readConfigPayload() {
+      return {
+        radarr_url: document.getElementById('cfg-radarr-url').value.trim(),
+        radarr_api_key: document.getElementById('cfg-radarr-key').value.trim() || null,
+        clear_radarr: document.getElementById('cfg-clear-radarr').checked,
+        sonarr_url: document.getElementById('cfg-sonarr-url').value.trim(),
+        sonarr_api_key: document.getElementById('cfg-sonarr-key').value.trim() || null,
+        clear_sonarr: document.getElementById('cfg-clear-sonarr').checked,
+        digital_source: document.getElementById('cfg-digital-source').value.trim() || null,
+      };
+    }
+
+    async function testArrConfig() {
+      const fb = document.getElementById('cfg-feedback');
+      fb.textContent = 'Testing connections...';
+      try {
+        const res = await fetch('/api/config/test', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(readConfigPayload())
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+        setSvcPill('cfg-radarr-health', data.health.radarr);
+        setSvcPill('cfg-sonarr-health', data.health.sonarr);
+        fb.textContent = 'Connection test complete.';
+      } catch (err) {
+        fb.textContent = 'Test failed: ' + err.message;
+      }
+    }
+
+    async function saveArrConfig() {
+      const fb = document.getElementById('cfg-feedback');
+      fb.textContent = 'Saving profile...';
+      try {
+        const res = await fetch('/api/config', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(readConfigPayload())
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+        fb.textContent = 'Saved profile for active account.';
+        await loadStatus();
+      } catch (err) {
+        fb.textContent = 'Save failed: ' + err.message;
       }
     }
 
