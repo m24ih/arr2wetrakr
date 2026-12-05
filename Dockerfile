@@ -15,9 +15,17 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 ARG WETRAKR_CLIENT_ID=""
-RUN if [ -n "$WETRAKR_CLIENT_ID" ]; then \
-      /app/.venv/bin/python -c 'import os, pathlib, arr2wetrakr.config as c; p = pathlib.Path(c.__file__); p.write_text(p.read_text(encoding="utf-8").replace("DEFAULT_WETRAKR_CLIENT_ID: str | None = None", f"DEFAULT_WETRAKR_CLIENT_ID: str | None = {os.environ[\"WETRAKR_CLIENT_ID\"]!r}", 1), encoding="utf-8")'; \
-    fi
+RUN /app/.venv/bin/python - <<'PY'
+import os, pathlib, py_compile, arr2wetrakr.config as c
+cid = os.environ.get("WETRAKR_CLIENT_ID", "").strip()
+if cid:
+    p = pathlib.Path(c.__file__)
+    text = p.read_text(encoding="utf-8")
+    target = "DEFAULT_WETRAKR_CLIENT_ID: str | None = None"
+    assert target in text, "DEFAULT_WETRAKR_CLIENT_ID placeholder not found"
+    p.write_text(text.replace(target, f"DEFAULT_WETRAKR_CLIENT_ID: str | None = {cid!r}", 1), encoding="utf-8")
+    py_compile.compile(str(p), doraise=True)
+PY
 
 
 FROM python:3.12-slim AS runtime
