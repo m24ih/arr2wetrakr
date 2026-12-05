@@ -756,9 +756,12 @@
         return;
       }
       tbody.innerHTML = rows.slice(0, 200).map(item => {
+        const fallbackSvg = item.kind === 'show'
+          ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`
+          : `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>`;
         const poster = item.poster_url
           ? `<img class="poster" src="${escapeHtml(item.poster_url)}" loading="lazy" alt="" onerror="this.style.display='none'" />`
-          : `<div class="poster">🎬</div>`;
+          : `<div class="poster" style="color:var(--muted)">${fallbackSvg}</div>`;
         const year = item.year ? ` (${item.year})` : '';
         const ep = item.episodes ? ` • ${item.episodes} ep` : (item.season != null ? ` • S${String(item.season).padStart(2,'0')}E${String(item.episode).padStart(2,'0')}` : '');
         const ids = Object.entries(item.ids || {}).map(([k, v]) => `${k}:${v}`).join(', ');
