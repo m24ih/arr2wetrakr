@@ -23,13 +23,13 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --extra dev
 
       - name: Lint with ruff
-        run: uv run --locked ruff check .
+        run: uv run --locked --extra dev ruff check .
 
       - name: Run tests
-        run: uv run --locked pytest -q
+        run: uv run --locked --extra dev pytest -q
 
       - name: Scan for secrets
         uses: gitleaks/gitleaks-action@v2
