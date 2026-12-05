@@ -11,7 +11,7 @@ Conservative, one-way **Radarr** and **Sonarr** to **WeTrakr** synchronization w
 
 ## Quickstart (Docker Compose)
 
-No repository clone is needed — you can run the prebuilt GHCR image directly (`ghcr.io/m24ih/arr2wetrakr:latest`).
+No repository clone or WeTrakr developer key is needed — the prebuilt GHCR image (`ghcr.io/m24ih/arr2wetrakr:latest`) already embeds a default WeTrakr client ID. Users sign in with their own WeTrakr account via Device Flow and use their own 5,000 req/day user quota (you can still set `WETRAKR_CLIENT_ID` to override it with your own app).
 
 1. Create a `compose.yaml` file:
 
@@ -23,9 +23,9 @@ services:
     restart: unless-stopped
     environment:
       - TOKEN_PATH=/data/tokens.json
-      - WETRAKR_CLIENT_ID=your_wetrakr_client_id
       - SYNC_INTERVAL_HOURS=6
       # Optional: set here or configure per-account in Connect & Setup
+      # - WETRAKR_CLIENT_ID=your_wetrakr_client_id
       # - RADARR_URL=http://radarr:7878
       # - RADARR_API_KEY=your_radarr_api_key
       # - SONARR_URL=http://sonarr:8989
@@ -58,7 +58,6 @@ docker compose pull && docker compose up -d
 docker run -d --name arr2wetrakr --restart unless-stopped \
   -p 8787:8787 -v ./data:/data \
   -e TOKEN_PATH=/data/tokens.json \
-  -e WETRAKR_CLIENT_ID=your_wetrakr_client_id \
   ghcr.io/m24ih/arr2wetrakr:latest
 ```
 
@@ -99,7 +98,7 @@ Settings are loaded from environment variables or `.env`. At least one of Radarr
 
 | Variable | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `WETRAKR_CLIENT_ID` | Yes* | `None` | WeTrakr OAuth application client ID (*may be baked into prebuilt Docker images). |
+| `WETRAKR_CLIENT_ID` | Source only | Embedded in GHCR | WeTrakr OAuth application client ID (required when running from source; optional override for the prebuilt GHCR image). |
 | `WETRAKR_REDIRECT_URI` | No | `urn:ietf:wg:oauth:2.0:oob` | OAuth redirect URI configured on your WeTrakr app. |
 | `RADARR_URL` | No | `None` | Radarr base URL (e.g. `http://radarr:7878`). |
 | `RADARR_API_KEY` | No | `None` | Radarr API key (`X-Api-Key`). |
