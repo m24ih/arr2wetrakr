@@ -9,6 +9,14 @@ Conservative, one-way **Radarr** and **Sonarr** to **WeTrakr** synchronization w
 
 ---
 
+## Screenshots
+
+| Sync Overview | Dry-Run Preview |
+| :---: | :---: |
+| ![Sync Overview](docs/screenshot-dashboard.png) | ![Dry-Run Preview](docs/screenshot-dry-run.png) |
+
+---
+
 ## Quickstart (Docker Compose)
 
 No repository clone or WeTrakr developer key is needed — the prebuilt GHCR image (`ghcr.io/m24ih/arr2wetrakr:latest`) already embeds a default WeTrakr client ID. Users sign in with their own WeTrakr account via Device Flow and use their own 5,000 req/day user quota (you can still set `WETRAKR_CLIENT_ID` to override it with your own app).
