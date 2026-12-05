@@ -1,26 +1,110 @@
 # arr2wetrakr
 
-A conservative, one-way Sonarr and Radarr to WeTrakr synchronization CLI. It reads complete inventories and previews Library additions and planning entries before making changes. Existing tracking statuses and owned copies are retained. Season 0 specials follow the same file and monitored rules as other episodes. No deletions or webhooks are performed.
+Conservative, one-way **Radarr** and **Sonarr** to **WeTrakr** synchronization with a FastAPI Web UI, built-in scheduler, targeted webhooks, persistent catalog cache, and account-bound journaled `undo`.
 
-Requires Python 3.12+. From the repository, install with `uv sync --locked` and run commands as `uv run --locked arr2wetrakr ...`. Alternatively, install with `pip install .` and use the `arr2wetrakr` console script directly. Configure the following environment variables (or a local `.env` file):
+- **Library & Planning sync:** Owned movie/episode files become `owned / digital` Library copies (with resolution, HDR, audio codec, and channel metadata); monitored items without files become `planning` entries (at show level for Sonarr) without overwriting existing WeTrakr tracking statuses or manual copies.
+- **Season 0 specials:** Handled with the same file and monitored rules as regular episodes.
+- **Account-bound undo:** Every `--apply` run records an account-scoped local journal so verified additions can be previewed and reversed with `undo RUN_ID`.
+- **Rate-limit & quota aware:** Respects WeTrakr GET/write pacing, caches canonical media lookups locally, and stops cleanly on partial responses or HTTP 429 limits.
 
-- `WETRAKR_CLIENT_ID`, `WETRAKR_CLIENT_SECRET`
-- `RADARR_URL`, `RADARR_API_KEY`
-- `SONARR_URL`, `SONARR_API_KEY`
-- Optional: `TOKEN_PATH` (default `$XDG_STATE_HOME/arr2wetrakr/tokens.json`, or `~/.local/state/arr2wetrakr/tokens.json`), `DIGITAL_SOURCE` (a WeTrakr-supported source).
+---
 
-Run `arr2wetrakr check-config` to validate settings without connecting, then `arr2wetrakr login` and follow the device authorization instructions. The token file is private and must persist between runs. On Linux a lock beside it serializes login and synchronization, including token refreshes.
+## Quickstart (Docker Compose)
 
-Run `arr2wetrakr sync` for a dry-run summary; `--json` produces an aggregate machine-readable summary. Check the counts before running `arr2wetrakr sync --apply --limit 4` for a small pilot. When candidates exist in each group, the first four requests cover Library movies, Library shows, Planning movies and Planning shows. `--limit` bounds write requests; each pilot request contains at most one title or 100 explicitly selected episodes. Omit the limit for a full apply; journaled writes use one title or at most 100 explicitly selected episodes per request. A failure or partial response stops the run; run a fresh dry-run before trying again. Quota checks use the account's `library_titles` feature and all existing Library ownership types. API and inventory changes between reading and writing remain possible.
+1. Copy the example environment file and configure your WeTrakr client ID and at least one Arr instance:
 
-For a periodic Linux run, first install dependencies with `uv sync --locked`, complete login, and verify a pilot. For example, after replacing the directory with the actual checkout, this crontab entry runs daily at 03:00:
-
-```cron
-0 3 * * * cd /home/melih/Projects/arr2wetrakr && /usr/bin/env uv run --locked arr2wetrakr sync --apply --json
+```bash
+cp .env.example .env
 ```
 
-Cron needs the same configuration and token location as the interactive login; provide the environment explicitly or use the local configuration file. Review cron's output for failures.
+2. Start the container:
 
-Every applied sync records a private local run journal beside the token store and prints its run ID. Preview a run with `arr2wetrakr undo RUN_ID`; execute the eligible reversals with `arr2wetrakr undo RUN_ID --apply`. The journal is account-bound and records per-item fingerprints (SHA-256 over canonical JSON), exact copy IDs and episode membership. Only verified additions whose current copy or Planning tracking fingerprint and revision still match are eligible. Earlier edits, ambiguous or partial writes, and operations interrupted during undo are skipped; a repeated undo does not replay them. Runs created before journaling cannot be undone by this command. Keep the journal private and persistent along with the token store.
+```bash
+docker compose up -d --build
+```
 
-WeTrakr does not document a conditional delete/update, so a concurrent change between the final read and the undo request may still race with undo. Stop other clients and automated syncs while applying an undo. Journal storage or readback errors stop the sync; a pending entry means its write outcome needs manual investigation, not a retry.
+3. Open `http://localhost:8787`, go to **Connect & Setup**, click **Start Device Login**, and approve the code at `https://wetrakr.com/activate`.
+
+4. Run a read-only **Dry-Run** from the Dashboard before clicking **Pilot** or **Apply Sync**.
+
+---
+
+## Local Development (`uv`)
+
+Requires Python 3.12+.
+
+```bash
+uv sync --locked
+cp .env.example .env
+uv run --locked arr2wetrakr check-config
+uv run --locked arr2wetrakr login
+uv run --locked arr2wetrakr sync --json
+```
+
+Start the Web UI + scheduler + webhook server locally:
+
+```bash
+uv run --locked arr2wetrakr serve
+```
+
+---
+
+## Configuration
+
+Settings are loaded from environment variables or `.env`. At least one of Radarr or Sonarr must be configured (either in `.env` or per-account in the Web UI). WeTrakr Device Flow and token refresh use PKCE/Device Flow without a `client_secret`.
+
+| Variable | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `WETRAKR_CLIENT_ID` | Yes* | `None` | WeTrakr OAuth application client ID (*may be baked into prebuilt Docker images). |
+| `WETRAKR_REDIRECT_URI` | No | `urn:ietf:wg:oauth:2.0:oob` | OAuth redirect URI configured on your WeTrakr app. |
+| `RADARR_URL` | No | `None` | Radarr base URL (e.g. `http://radarr:7878`). |
+| `RADARR_API_KEY` | No | `None` | Radarr API key (`X-Api-Key`). |
+| `SONARR_URL` | No | `None` | Sonarr base URL (e.g. `http://sonarr:8989`). |
+| `SONARR_API_KEY` | No | `None` | Sonarr API key (`X-Api-Key`). |
+| `DIGITAL_SOURCE` | No | `None` | Optional WeTrakr `digital_source` value for Library digital copies. |
+| `SYNC_INTERVAL_HOURS` | No | `6` | Background periodic sync interval in hours (`serve` / `daemon`). |
+| `TOKEN_PATH` | No | `$XDG_STATE_HOME/arr2wetrakr/tokens.json` | Path to the private token store (cache and run journals live alongside it). |
+| `WEB_HOST` | No | `0.0.0.0` | Bind address for `arr2wetrakr serve`. |
+| `WEB_PORT` | No | `8787` | Listening port for `arr2wetrakr serve`. |
+| `WEB_AUTH_USERNAME` | No | `None` | Optional HTTP Basic Auth username for the Web UI and `/api/*`. |
+| `WEB_AUTH_PASSWORD` | No | `None` | Optional HTTP Basic Auth password (both username and password must be set to enable). |
+| `WEBHOOK_SECRET` | No | `None` | Optional shared secret for `/webhook/radarr` and `/webhook/sonarr`. |
+| `WEBHOOK_DEBOUNCE_SECONDS` | No | `30` | Debounce window (seconds) for batching Sonarr episode download webhooks per show. |
+
+---
+
+## CLI Reference
+
+| Command | Description |
+| :--- | :--- |
+| `arr2wetrakr check-config` | Validate configuration without making network requests. |
+| `arr2wetrakr login` | Authorize this device with WeTrakr via Device Flow. |
+| `arr2wetrakr status [--json]` | Show Radarr/Sonarr connectivity, WeTrakr account/quota, cache stats, and latest run. |
+| `arr2wetrakr runs [--json]` | List recorded sync runs from the local journal. |
+| `arr2wetrakr sync [--apply] [--limit N] [--verbose] [--refresh-cache] [--json]` | Preview (`dry-run` by default) or apply synchronization. |
+| `arr2wetrakr undo RUN_ID [--apply] [--json]` | Preview or reverse verified additions from a recorded run. |
+| `arr2wetrakr daemon [--interval-hours H]` | Run periodic synchronization in the foreground without the Web UI. |
+| `arr2wetrakr serve [--host H] [--port P] [--no-scheduler]` | Start the FastAPI Web UI, periodic scheduler, and webhook endpoints. |
+
+---
+
+## Targeted Webhooks
+
+`arr2wetrakr serve` exposes two targeted endpoints that sync only the newly imported or upgraded item instead of scanning the entire library:
+
+- **Radarr:** `POST /webhook/radarr` (handles `Download`, `Upgrade`, and `Test` events)
+- **Sonarr:** `POST /webhook/sonarr` (handles `Download`, `Upgrade`, and `Test` events; batches episodes per show over `WEBHOOK_DEBOUNCE_SECONDS`)
+
+When `WEBHOOK_SECRET` is configured, pass it via either the `X-Webhook-Secret` header or `?secret=<WEBHOOK_SECRET>` query parameter. In Radarr/Sonarr (**Settings → Connect → + → Webhook**), enable **On Import** (`On Download`) and **On Upgrade**.
+
+---
+
+## Safety & Undo
+
+- **Idempotent & non-destructive:** Never deletes WeTrakr library items or overwrites user-managed tracking statuses and manual copies.
+- **Journaled undo:** Each applied sync writes a private per-account journal with canonical SHA-256 fingerprints, copy IDs, and episode memberships. `arr2wetrakr undo RUN_ID --apply` only reverses records whose current state still matches the recorded fingerprint and revision.
+- **Healthcheck:** `GET /health` returns `{"ok": true, "version": "0.1.0"}` without authentication for container health checks.
+
+## License
+
+[MIT](LICENSE)
