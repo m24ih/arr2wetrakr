@@ -11,21 +11,56 @@ Conservative, one-way **Radarr** and **Sonarr** to **WeTrakr** synchronization w
 
 ## Quickstart (Docker Compose)
 
-1. Copy the example environment file and configure your WeTrakr client ID and at least one Arr instance:
+No repository clone is needed — you can run the prebuilt GHCR image directly (`ghcr.io/m24ih/arr2wetrakr:latest`).
 
-```bash
-cp .env.example .env
+1. Create a `compose.yaml` file:
+
+```yaml
+services:
+  arr2wetrakr:
+    image: ghcr.io/m24ih/arr2wetrakr:latest
+    container_name: arr2wetrakr
+    restart: unless-stopped
+    environment:
+      - TOKEN_PATH=/data/tokens.json
+      - WETRAKR_CLIENT_ID=your_wetrakr_client_id
+      - SYNC_INTERVAL_HOURS=6
+      # Optional: set here or configure per-account in Connect & Setup
+      # - RADARR_URL=http://radarr:7878
+      # - RADARR_API_KEY=your_radarr_api_key
+      # - SONARR_URL=http://sonarr:8989
+      # - SONARR_API_KEY=your_sonarr_api_key
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./data:/data
 ```
 
-2. Start the container (uses the prebuilt `ghcr.io/m24ih/arr2wetrakr:latest` image; uncomment `build: .` in `compose.yaml` if you prefer building locally):
+2. Start the container:
 
 ```bash
 docker compose up -d
 ```
 
-3. Open `http://localhost:8787`, go to **Connect & Setup**, click **Start Device Login**, and approve the code at `https://wetrakr.com/activate`.
+3. Open `http://localhost:8787`, go to **Connect & Setup**, click **Start Device Login**, and approve the code at `https://wetrakr.com/activate`. Configure Radarr and/or Sonarr there (if not set in `environment`).
 
 4. Run a read-only **Dry-Run** from the Dashboard before clicking **Pilot** or **Apply Sync**.
+
+**Updating:**
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+**Single-command `docker run` alternative:**
+
+```bash
+docker run -d --name arr2wetrakr --restart unless-stopped \
+  -p 8787:8787 -v ./data:/data \
+  -e TOKEN_PATH=/data/tokens.json \
+  -e WETRAKR_CLIENT_ID=your_wetrakr_client_id \
+  ghcr.io/m24ih/arr2wetrakr:latest
+```
 
 ---
 
@@ -34,11 +69,20 @@ docker compose up -d
 Requires Python 3.12+.
 
 ```bash
-uv sync --locked
+git clone https://github.com/m24ih/arr2wetrakr.git
+cd arr2wetrakr
+uv sync --locked --extra dev
 cp .env.example .env
 uv run --locked arr2wetrakr check-config
 uv run --locked arr2wetrakr login
 uv run --locked arr2wetrakr sync --json
+```
+
+Run tests and linter:
+
+```bash
+uv run --locked --extra dev ruff check .
+uv run --locked --extra dev pytest -q
 ```
 
 Start the Web UI + scheduler + webhook server locally:
