@@ -1,7 +1,7 @@
 services:
   arr2wetrakr:
-    build: .
-    # image: ghcr.io/OWNER/arr2wetrakr:latest
+    image: ghcr.io/m24ih/arr2wetrakr:latest
+    # build: .
     container_name: arr2wetrakr
     restart: unless-stopped
     env_file:

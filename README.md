@@ -17,10 +17,10 @@ Conservative, one-way **Radarr** and **Sonarr** to **WeTrakr** synchronization w
 cp .env.example .env
 ```
 
-2. Start the container:
+2. Start the container (uses the prebuilt `ghcr.io/m24ih/arr2wetrakr:latest` image; uncomment `build: .` in `compose.yaml` if you prefer building locally):
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
 3. Open `http://localhost:8787`, go to **Connect & Setup**, click **Start Device Login**, and approve the code at `https://wetrakr.com/activate`.
