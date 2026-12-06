@@ -47,8 +47,7 @@ VOLUME ["/data"]
 EXPOSE 8787
 
 HEALTHCHECK --interval=60s --timeout=5s --start-period=15s --retries=3 \
-    CMD ["python", "-c", "import os, pathlib, sys, urllib.request; port = os.environ.get('WEB_PORT', '8787'); ok = False; \
-try:\n    ok = urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3).status == 200\nexcept Exception:\n    ok = pathlib.Path(os.environ.get('TOKEN_PATH', '/data/tokens.json') + '.heartbeat').exists()\nsys.exit(0 if ok else 1)"]
+    CMD ["python", "-c", "import os, pathlib, sys, urllib.request\nport = os.environ.get('WEB_PORT', '8787')\nok = False\ntry:\n    ok = urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3).status == 200\nexcept Exception:\n    ok = pathlib.Path(os.environ.get('TOKEN_PATH', '/data/tokens.json') + '.heartbeat').exists()\nsys.exit(0 if ok else 1)"]
 
 ENTRYPOINT ["arr2wetrakr"]
 CMD ["serve"]
